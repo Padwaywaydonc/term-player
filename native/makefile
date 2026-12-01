@@ -64,7 +64,7 @@ SOURCES  = tombola_core.cc mods.cc warp.cc scatter.cc \
            $(V)/eurorack/beads/dsp/delay_clock.cc $(V)/eurorack/beads/dsp/delay_controller.cc \
            $(V)/eurorack/beads/dsp/mu_law.cc $(V)/eurorack/beads/dsp/processor.cc \
            $(V)/eurorack/beads/dsp/trigger_generator.cc $(V)/eurorack/beads/resources.cc
-HEADERS  = synth_voice.h mods.h drums.h warp.h scatter.h
+HEADERS  = synth_voice.h mods.h drums.h warp.h scatter.h breaks.h
 TARGET   = ../tombola/libtombola_core.so
 
 $(TARGET): $(SOURCES) $(HEADERS) makefile

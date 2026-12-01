@@ -814,6 +814,55 @@ class NativeCoreTest(unittest.TestCase):
         self.assertGreater(level(), 300)
         self.assertEqual(level(drums=0.0), 0)
 
+    def break_mixer(self, bpm=120.0, **breaks):
+        """A mixer with a one-bar break whose 16 slices each hold a different DC level."""
+        m = self.mixer()
+        m.clock.update(bpm=bpm)
+        slice_frames = 6000                          # a 16th at 120 BPM
+        pcm = array("h", [400 * (k + 1) for k in range(16) for _ in range(slice_frames) for _ in (0, 1)])
+        m.break_load(pcm.tobytes())
+        m.breaks.update({"on": 1.0, "level": 1.0, "beats": 4.0, "slices": 16, "jump": 0.0, "stutter": 0.0, **breaks})
+        return m
+
+    def test_breaks_play_slices_in_order_on_the_master_clock(self):
+        for bpm in (120.0, 60.0):                    # SLICE: each slice restarts on its step at any tempo
+            m = self.break_mixer(bpm)
+            left = self.run_for(m, 1.2)[0]
+            step = int(48000 * 60 / bpm / 4)
+            mids = [left[k * step + step // 4] for k in range(4)]
+            self.assertTrue(all(a < b for a, b in zip(mids, mids[1:])), (bpm, mids))
+            self.assertGreater(mids[0], 0)
+            if bpm == 60.0:                          # a slice half its step long stops; never the next slice
+                self.assertEqual([left[k * step + 3 * step // 4] for k in range(4)], [0] * 4)
+
+    def test_breaks_are_silent_when_off_and_jump_leaves_the_order(self):
+        m = self.break_mixer(on=0.0)
+        self.assertEqual(self.rms(self.run_for(m, 0.3)[0]), 0)
+        m = self.break_mixer(jump=1.0)
+        left = self.run_for(m, 2.0)[0]
+        mids = [left[k * 6000 + 1500] for k in range(16)]
+        self.assertFalse(all(a < b for a, b in zip(mids, mids[1:])), mids)
+        self.assertNotEqual(m.break_slice()[0], -1)
+
+    def test_engine_hands_a_loaded_break_to_the_core(self):
+        e = app.Engine(app.make_params(), mixer=native.NativeMixer(LIB))
+        loads = []
+        e.mixer.break_load = loads.append
+        loader = e.breaks
+        loader.pcm, loader.info, loader.status, loader.name, loader.version = b"\0" * 4 * 96000, (0, 120.0, 1), "READY", "x", 1
+        e.params["on_breaks"].index = 1
+        e.apply()
+        self.assertEqual(len(loads[-1]), 4 * 96000)             # one bar at 120 BPM: 2 s
+        self.assertEqual(e.mixer.breaks["beats"], 4.0)
+        e.params["bbars"].index = e.params["bbars"].values.index(2)
+        e.params["borig"].index = e.params["borig"].values.index(120)
+        e.apply()
+        self.assertEqual(len(loads), 2)                         # BARS changed: a new loop region
+        self.assertEqual(e.mixer.breaks["beats"], 8.0)
+        e.apply()
+        self.assertEqual(len(loads), 2)                         # nothing changed: nothing reloaded
+        self.assertIn("120BPM", app.breaks_row(e)[0])
+
     def test_radio_plays_what_is_pushed(self):
         m = self.mixer()
         tone = array("h", [int(8000 * math.sin(2 * math.pi * 440 * i / 48000)) for i in range(48000) for _ in (0, 1)])
@@ -1210,10 +1259,10 @@ class AppTest(unittest.TestCase):
         self.assertEqual(menu.page, "CHORDS")
         app.handle_key("page", e, menu)
         self.assertEqual(menu.page, "GRAINS")
-        for page in ("DRUMS", "WARP", "MODS", "RADIO"):
+        for page in ("DRUMS", "WARP", "MODS", "BREAKS", "RADIO"):
             app.handle_key("page", e, menu)
             self.assertEqual(menu.page, page)
-        app.handle_key("page", e, menu)                     # eight pages, then back round
+        app.handle_key("page", e, menu)                     # nine pages, then back round
         self.assertIs(menu.selected(), balls_sel)
         self.assertEqual(app.parse_keys(b"\t"), ["page"])
 
@@ -1481,6 +1530,67 @@ class AppTest(unittest.TestCase):
         self.assertIn("NEEDS", radio_mod.Radio(mixer, which=lambda tool: None).missing())
         self.assertEqual(radio_mod.Radio(object()).missing(), "48K ONLY")
 
+    def test_breaks_guess_tempo_and_find_the_first_hit(self):
+        import breaks
+        bpm, bars = breaks.loop_guess(7.06)                      # the amen: 4 bars at ~136
+        self.assertEqual(bars, 4)
+        self.assertAlmostEqual(bpm, 136, delta=1)
+        self.assertIsNone(breaks.loop_guess(0.1))
+        self.assertEqual(breaks.first_hit(array("h", [0, 5, 2, 9000, 100])), 3)
+        clicks = array("h", [0] * (48000 * 20))                  # a click every beat at 125 BPM
+        for k in range(int(20 * 125 / 60)):
+            for i in range(200):
+                clicks[int(k * 48000 * 60 / 125) + i] = 20000
+        self.assertAlmostEqual(breaks.onset_bpm(clicks), 125, delta=3)
+
+    def test_break_loader_reads_its_cache(self):
+        import breaks
+        with tempfile.TemporaryDirectory() as cache:
+            pcm = array("h", [0] * 200 + [10000] * 96000).tobytes()
+            with open(os.path.join(cache, "my-loop.s16"), "wb") as f:
+                f.write(pcm)
+            with open(os.path.join(cache, "my-loop.json"), "w") as f:
+                json.dump({"name": "My Loop"}, f)
+            loader = breaks.BreakLoader(which=lambda tool: None, cache=cache)
+            self.assertEqual(loader.cached(), ["My Loop"])
+            loader.step(1)
+            for _ in range(100):
+                if loader.status == "READY":
+                    break
+                time.sleep(0.02)
+            self.assertEqual((loader.status, loader.name, loader.pcm), ("READY", "My Loop", pcm))
+            self.assertEqual(loader.info[0], 100)                  # stereo: 100 silent frames first
+            loader.load("not cached")                                # no yt-dlp here: says so
+            for _ in range(100):
+                if loader.status != "LOADING":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(loader.status, "NOTHING FOUND")
+
+    def test_r_on_breaks_never_recuts_the_loop(self):
+        e = app.Engine(app.make_params())
+        before = {k: e.v(k) for k in ("bmode", "bslices", "bbars", "borig", "bpitch")}
+        for _ in range(10):
+            e.randomize("BREAKS")
+        self.assertEqual({k: e.v(k) for k in before}, before)
+
+    def test_breaks_page_keys_search_and_step(self):
+        e = app.Engine(app.make_params())
+        menu = app.Menu(list(e.params.values()))
+        menu.page = "BREAKS"
+        calls = []
+        e.load_break = lambda query=None, step=0: calls.append((query, step))
+        app.handle_breaks_input(b"/think brea", e, menu)
+        self.assertIn("think brea", app.preset_prompt(e, menu))
+        app.handle_breaks_input(b"\x7fak\r", e, menu)
+        self.assertEqual(calls, [("think break", 0)])
+        self.assertIsNone(menu.break_input)
+        app.handle_breaks_input(b"/x\x1b", e, menu)                 # Esc cancels
+        app.handle_breaks_input(b"><", e, menu)
+        self.assertEqual(calls[1:], [(None, 1), (None, -1)])
+        app.handle_breaks_input(b"\t", e, menu)                     # tab still changes page
+        self.assertEqual(menu.page, "RADIO")
+
     def radio_engine(self):
         """An engine on the RADIO page whose radio records what it's asked to do."""
         e = app.Engine(app.make_params())
@@ -1618,7 +1728,8 @@ class AppTest(unittest.TestCase):
                        "GRAINS": ("DENSITY", "SIZE", "POSITION", "TEXTURE", "FEEDBACK", "SOURCE"),
                        "CHORDS": ("CLOCK", "CHANCE", "LENGTH", "DEJA VU", "BIAS"),
                        "DRUMS": ("BPM", "MAP X", "CHAOS", "KICK", "HATS"), "WARP": ("CARRIER", "ALGO", "MIX"),
-                       "MODS": ("CYCLE", "SHAPE", "SHIFT", "TO 1", "DEPTH", "SYNC"), "RADIO": ("VOL", "YOUTUBE")}
+                       "MODS": ("CYCLE", "SHAPE", "SHIFT", "TO 1", "DEPTH", "SYNC"), "RADIO": ("VOL", "YOUTUBE"),
+                       "BREAKS": ("SLICES", "JUMP", "STUTTER", "FILTER", "CLK")}
         for mode, is_glyph in (("PIXEL", lambda c: c in "▀▄█"),
                                ("BEHIND", lambda c: c in "▀▄█"),
                                ("BLOCK", lambda c: c in octants),
@@ -1630,7 +1741,7 @@ class AppTest(unittest.TestCase):
                     frame = ui.render(app.ui_state(e, menu), cols, rows)
                     if not (page == "RADIO" and mode != "BEHIND"):   # RADIO: the player, not the scene
                         self.assertTrue(any(map(is_glyph, frame)), (mode, page, cols))
-                    for label in (("SCALE",) if page != "RADIO" else ()) + (page, *page_labels[page]):
+                    for label in (("SCALE",) if page not in ("RADIO", "BREAKS") else ()) + (page, *page_labels[page]):
                         self.assertIn(label, frame, (page, cols))
                     if cols >= 100:                            # narrow strips drop the title, then other tabs
                         for label in ("HITS", "TOMBOLA", *menu.pages):
@@ -1805,6 +1916,15 @@ class PresetTest(unittest.TestCase):
         self.press(e, m, "preset_load", ("digit", 3))
         self.assertEqual((e.v("scale"), e.v("bpm"), e.loop_seed), (scale, bpm, seed))
         self.assertEqual(e.sequencer.loop, loop)
+
+    def test_a_preset_brings_its_break_back(self):
+        e = self.engine()
+        m = app.Menu(list(e.params.values()))
+        e.break_query = "think break"
+        self.press(e, m, "preset_save", ("digit", 2))
+        e.break_query = "amen break"
+        self.press(e, m, "preset_load", ("digit", 2))
+        self.assertEqual(e.break_query, "think break")
 
     def test_load_is_undoable_seed_included(self):
         e = self.engine()

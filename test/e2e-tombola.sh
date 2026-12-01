@@ -101,6 +101,8 @@ SCREEN5=$(tmux capture-pane -p -t "$SESS")
 grep -q "Setting mover 3 moves" <<<"$SCREEN5" || fail "? help / mover digit did not show"
 tmux send-keys -t "$SESS" '?'
 
+# BREAKS: the slicer's knobs; no yt-dlp/ffmpeg here, so its banner says what it needs.
+check_page BREAKS SLICES JUMP STUTTER FILTER NEEDS
 # RADIO (last tab): no yt-dlp/ffmpeg in this sandbox, so it says what it needs.
 check_page RADIO VOL YOUTUBE NEEDS seek
 # o switches a tab: DRUMS on, then the bar shows PLAY.

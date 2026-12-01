@@ -266,7 +266,8 @@ def _hints(width, page="BALLS"):
             used += len(k) + len(label) + 3
         return "  ".join(keep)
     swap = {"RINGS": ("1-7", "chord"), "CHORDS": ("g x", "new/hold"), "GRAINS": ("f", "freeze"),
-            "MODS": ("1-4", "mover"), "WARP": ("1-5", "carrier"), "RADIO": ("/ < >", "search/skip")}.get(page)
+            "MODS": ("1-4", "mover"), "WARP": ("1-5", "carrier"), "RADIO": ("/ < >", "search/skip"),
+            "BREAKS": ("/ < >", "find/prev/next")}.get(page)
     hints = HINTS if swap is None else tuple(swap if h[1] == "shape" else h for h in HINTS)
     order = (0, 13, 14, 15, 3, 4, 5, 6, 12, 10, 11, 8, 1, 2, 9, 7)
     keep, used = set(), 0

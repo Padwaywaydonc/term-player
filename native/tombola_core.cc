@@ -29,6 +29,7 @@
 #include "rings/dsp/part.h"
 #include "stmlib/utils/buffer_allocator.h"
 
+#include "breaks.h"
 #include "drums.h"
 #include "mods.h"
 #include "scatter.h"
@@ -88,11 +89,17 @@ struct Params {                        // mirrors TcParams in tombola/native.py
   float radio_level;
   int radio_paused;                    // 1: hold the radio where it is (nothing is read)
   float grain_wash;                    // the grain engine's own reverb, 0..1 (WASH)
+  // BREAKS (see breaks.h): on/off fades like the other tabs; chances and FILTER as there
+  float break_on, break_level, break_ratio, break_beats;
+  int break_slices, break_repitch;
+  float break_pitch, break_jump, break_stutter, break_reverse, break_stop, break_crush;
+  float break_filter, break_gate;
 };
 
 const int kRadioFrames = 48000 * 4;   // 4 s ring buffer the radio feeder thread fills
 
 enum { kBusBalls, kBusRings, kBusGrains, kBusDrums, kBusWarp, kBusRadio, kBuses };
+// BREAKS has its own faded gain (break_bus): bus_on above keeps its size for the Python side.
 
 const int kScatterMode = 4;            // grain_mode index of SCATTER (after the four cloud modes)
 
@@ -264,6 +271,34 @@ struct Engine {
   }
   Warp warp;
   Scatter scatter;
+  // BREAKS: a new break is staged under lock and swapped in at block start.
+  Breaks breaks;
+  std::vector<float> break_in_l, break_in_r;
+  bool break_new = false;
+  float break_bus = 0;
+  int break_slice_live = -1, break_fx_live = 0;   // for the banner
+
+  void render_breaks(float* l, float* r) {
+    {
+      std::lock_guard<std::mutex> g(lock);
+      if (break_new) {
+        breaks.l.swap(break_in_l); breaks.r.swap(break_in_r);
+        break_in_l.clear(); break_in_r.clear();
+        breaks.step_index = -1;
+        break_new = false;
+      }
+    }
+    float target = std::max(0.0f, std::min(1.0f, p.break_on));
+    break_bus += std::max(-0.05f, std::min(0.05f, target - break_bus));
+    BreakSettings s{break_bus > 0, p.break_level * break_bus, p.break_beats, p.break_slices, p.break_repitch,
+                    p.break_pitch, p.break_jump, p.break_stutter, p.break_reverse, p.break_stop, p.break_crush,
+                    p.break_filter, p.break_gate};
+    double ratio = std::max(0.01f, p.break_ratio);
+    breaks.render(l, r, kChunk, chunk_from * ratio, (beats - chunk_from) * ratio / kChunk, s);
+    break_slice_live = s.play && breaks.loaded() ? breaks.step.slice : -1;
+    break_fx_live = (breaks.step.repeats > 1) | breaks.step.reverse << 1 | breaks.step.stop << 2
+                    | breaks.step.crush << 3;
+  }
 
   void init() {
     part.Init(part_reverb);
@@ -605,6 +640,7 @@ struct Engine {
     drums.render(drums_l, drums_r, kChunk, p.drum_play != 0, beats * p.drum_ratio, p.drum_x, p.drum_y,
                  p.drum_chaos, p.drum_density, p.drum_level, p.drum_tone, p.drum_decay, p.drum_note);
     scale(drums_l, drums_r, bus[kBusDrums]);
+    render_breaks(drums_l, drums_r);           // a drum part: WARP's DRUMS carrier and the grains hear it
     render_warp(balls_l, balls_r, rings_l, rings_r, drums_l, drums_r);
     float src_l[kChunk], src_r[kChunk];
     for (int i = 0; i < kChunk; ++i) {        // ALL feeds the grains the drums too
@@ -768,6 +804,20 @@ float tc_radio_queued(void* h) {
   std::lock_guard<std::mutex> lk(e->radio_lock);
   return float(e->radio_write - e->radio_read) / kRate;
 }
+
+// BREAKS: load a new break (48 kHz stereo s16, the loop region only); it starts on the next block.
+void tc_break_load(void* h, const int16_t* data, int frames) {
+  Engine* e = static_cast<Engine*>(h);
+  std::vector<float> l(std::max(0, frames)), r(std::max(0, frames));
+  for (int i = 0; i < frames; ++i) { l[i] = data[2 * i] / 32768.0f; r[i] = data[2 * i + 1] / 32768.0f; }
+  std::lock_guard<std::mutex> g(e->lock);
+  e->break_in_l.swap(l); e->break_in_r.swap(r);
+  e->break_new = true;
+}
+
+// BREAKS: the slice playing now (-1: none) and its effects (bits: stutter, reverse, stop, crush).
+int tc_break_slice(void* h) { return static_cast<Engine*>(h)->break_slice_live; }
+int tc_break_fx(void* h) { return static_cast<Engine*>(h)->break_fx_live; }
 
 // The master clock, in beats since start.
 double tc_beats(void* h) { return static_cast<Engine*>(h)->beats; }

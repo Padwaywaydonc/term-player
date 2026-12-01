@@ -1,7 +1,7 @@
 """Preset slots 1-9: P then a digit saves, L then a digit loads.
 
 A preset is every setting (except WINDOW, which belongs to the machine) plus
-the chord loop's seed and the radio search, so loading one brings back the
+the chord loop's seed, the radio search and the break, so loading one brings back the
 same sound and the same RANDOM chord loop. One small JSON file per slot.
 """
 import json

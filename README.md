@@ -178,6 +178,24 @@ Saturn rings:
   map, chaos, or the rings' `TILT` — with a `DEPTH` of ±100%. The top row shows
   the four lanes live. With `SYNC` on (default) `CYCLE` sets one movement in bars
   of the clock, locked to the bar; off, `RATE` runs it freely.
+- **Breaks** — the `BREAKS` tab is a breakbeat slicer in the spirit of
+  [zeptocore](https://github.com/schollz/_core). `/` finds a break (type search
+  words or a local audio file path, Enter loads; the first time the tab is
+  switched on it loads `amen break`), `<` / `>` step through the breaks loaded
+  before. Each is fetched once with `yt-dlp`, decoded by `ffmpeg` and cached in
+  `~/.cache/play-tombola/breaks`, so it loads instantly and offline afterwards.
+  The loop starts at the first hit; its tempo and length are guessed (from the
+  file's length for a pre-cut loop, else from the hits' rhythm) and shown in
+  the top row — `ORIG` (BPM) and `BARS` override them. The loop is cut into
+  `SLICES` (8/16/32) and played on the master clock: `SLICE` mode restarts each
+  slice on its step, so the break follows `BPM` at its own pitch; `REPITCH`
+  speeds the record up or down instead. Per step, `JUMP` is the chance of a
+  random slice instead of the next, and `STUTTER` (retrigger 2–8×), `REVERSE`,
+  `TAPESTOP` and `CRUSH` roll their own chances. `FILTER` (− low-pass, + high-pass),
+  `GATE` (choppier below 100%), `PITCH` and `VOL` shape the rest. The top row
+  shows the slices with the one playing lit (`≡` stutter, `◂` reverse, `↓` tape
+  stop, `#` crush). The break joins the drum bus: WARP's `DRUMS` carrier and the
+  grains (`SOURCE` `ALL`) hear it.
 - **Radio** — the `RADIO` tab is `play`'s music player inside tombola's mix,
   with the same keys: `←` / `→` seek ∓10 s, `↑` / `↓` volume, `Space` pause,
   `n` / `p` next / previous, `l` the track list (arrows to navigate, type to
@@ -192,7 +210,7 @@ Saturn rings:
 
 **Every tab has an on/off switch: `o`.** Off tabs are struck through in the tab
 row. BALLS off: the balls keep bouncing silently; RINGS off: no chord tones or
-pad; CHORDS off: the chord stays put; GRAINS, DRUMS, WARP, MODS, RADIO off: that
+pad; CHORDS off: the chord stays put; GRAINS, DRUMS, WARP, MODS, BREAKS, RADIO off: that
 part goes quiet (with a short fade). So you can run just the radio, or just
 rings and drums. `Space` still switches everything off at once; `u` (undo) never
 changes the switches.
@@ -213,7 +231,7 @@ the `BARS` chord clock (`CLOCK` `BARS`: change every `BARS` bars); and MODS with
 reverb, synth voice, physical-modelling voice and random-sequence DSP from
 Emilie Gillet's open-source eurorack code (MIT — see `NOTICE`), plus the
 ring-chord voices and the mix. `SYNTH` and `PHYSICAL` ball voices, the
-synth-engine ring timbres, `SCATTER`, and the DRUMS, WARP, MODS and RADIO pages need it
+synth-engine ring timbres, `SCATTER`, and the DRUMS, WARP, MODS, BREAKS and RADIO pages need it
 (the Python engine stands in with `BELL`, `MARIMBA` and `WARM`, and shows
 DRUMS / MODS as `48K ONLY`). If it isn't built, tombola falls back to
 its pure-Python engine (22.05 kHz mono, simplified resonator and grains); the
@@ -259,6 +277,7 @@ Settings are split over eight pages — `Tab` switches:
 | `DRUMS` | `KEY` `SCALE` `VISUAL` `WINDOW` `MAP X` `MAP Y` `CHAOS` `KICK` `SNARE` `HATS` `TONE` `DECAY` `VOL` `BPM` `CLK` |
 | `WARP` | `KEY` `SCALE` `CARRIER` (`RINGS` `DRUMS` `SINE` `TRI` `SAW`) `VISUAL` `WINDOW` `ALGO` `TIMBRE` `DRIVE` `MIX` |
 | `MODS` | `KEY` `SCALE` `MODE` (`PHASE` `FREQ` `AMP`) `SYNC` `VISUAL` `WINDOW` `CYCLE` (or `RATE` with `SYNC` off) `SHAPE` `SLOPE` `SMOOTH` `SHIFT` `TO 1`…`TO 4` with a `DEPTH` each, `BPM` `CLK` |
+| `BREAKS` | `MODE` (`SLICE` `REPITCH`) `SLICES` `BARS` `ORIG` `VISUAL` `WINDOW` `JUMP` `STUTTER` `REVERSE` `TAPESTOP` `CRUSH` `FILTER` `GATE` `PITCH` `VOL` `BPM` `CLK` |
 | `RADIO` | `SOURCE` (`YOUTUBE` `SOUNDCLOUD` `SPOTIFY`) `VISUAL` `WINDOW` `VOL` |
 
 BALLS also has `QUANT`, `BPM` and `CLK`; RINGS `SYNC`, `ORBIT` (in place of
@@ -269,7 +288,8 @@ In a full-size pane every setting of the page is a knob along the bottom.
 
 | Key            | Action                                    |
 |----------------|-------------------------------------------|
-| `Tab`          | switch page: BALLS / RINGS / CHORDS / GRAINS / DRUMS / WARP / MODS / RADIO |
+| `Tab`          | switch page: BALLS / RINGS / CHORDS / GRAINS / DRUMS / WARP / MODS / BREAKS / RADIO |
+| BREAKS page    | `/` find a break (search words or a file path), `<` / `>` previous / next loaded break |
 | `o`            | this tab on / off                         |
 | RADIO page     | play's keys: `←→` seek, `↑↓` volume, `Space` pause, `n`/`p` next/prev, `l` list (type to search), `s` source |
 | `←` / `→`      | select setting (also `h` / `l`)           |

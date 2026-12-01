@@ -60,7 +60,12 @@ class TcParams(ctypes.Structure):     # mirrors Params in native/tombola_core.cc
                 ("bpm", ctypes.c_float), ("ball_ratio", ctypes.c_float), ("drum_ratio", ctypes.c_float),
                 ("mod_ratio", ctypes.c_float), ("quant", ctypes.c_int), ("mod_cycle", ctypes.c_float),
                 ("bus_on", ctypes.c_float * 6), ("radio_level", ctypes.c_float), ("radio_paused", ctypes.c_int),
-                ("grain_wash", ctypes.c_float)]
+                ("grain_wash", ctypes.c_float),
+                ("break_on", ctypes.c_float), ("break_level", ctypes.c_float), ("break_ratio", ctypes.c_float),
+                ("break_beats", ctypes.c_float), ("break_slices", ctypes.c_int), ("break_repitch", ctypes.c_int),
+                ("break_pitch", ctypes.c_float), ("break_jump", ctypes.c_float), ("break_stutter", ctypes.c_float),
+                ("break_reverse", ctypes.c_float), ("break_stop", ctypes.c_float), ("break_crush", ctypes.c_float),
+                ("break_filter", ctypes.c_float), ("break_gate", ctypes.c_float)]
 BUSES = ("balls", "rings", "grains", "drums", "warp", "radio")      # order of bus_on in the core
 
 
@@ -102,6 +107,10 @@ def load():
     lib.tc_radio_queued.restype = ctypes.c_float
     lib.tc_beats.argtypes = [ctypes.c_void_p]
     lib.tc_beats.restype = ctypes.c_double
+    lib.tc_break_load.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    for name in ("tc_break_slice", "tc_break_fx"):
+        getattr(lib, name).argtypes = [ctypes.c_void_p]
+        getattr(lib, name).restype = ctypes.c_int
     return lib
 
 
@@ -143,6 +152,9 @@ class NativeMixer:
         self.buses = {b: 1.0 for b in BUSES}
         self.radio_level = 0.5
         self.radio_paused = False
+        # BREAKS: on 0/1, ratio = its CLK, beats in the loop, chances 0..1, filter -1..1, gate 0..1
+        self.breaks = dict(on=0.0, level=0.7, ratio=1.0, beats=4.0, slices=16, repitch=0, pitch=0.0,
+                           jump=0.0, stutter=0.0, reverse=0.0, stop=0.0, crush=0.0, filter=0.0, gate=1.0)
         self.cache = {}
         self._params = TcParams()
         self._out = (ctypes.c_int16 * (BLOCK * CHANNELS))()
@@ -213,6 +225,14 @@ class NativeMixer:
         """Seconds of radio queued."""
         return self.lib.tc_radio_queued(self.handle)
 
+    def break_load(self, pcm):
+        """Load a break: 48 kHz stereo s16 bytes of its loop region."""
+        self.lib.tc_break_load(self.handle, pcm, len(pcm) // 4)
+
+    def break_slice(self):
+        """(slice playing now or -1, effect bits: 1 stutter, 2 reverse, 4 stop, 8 crush)."""
+        return self.lib.tc_break_slice(self.handle), self.lib.tc_break_fx(self.handle)
+
     def drum_step(self):
         return self.lib.tc_drum_step(self.handle)
 
@@ -259,6 +279,8 @@ class NativeMixer:
         p.bus_on[:] = [self.buses[b] for b in BUSES]
         p.radio_level, p.radio_paused = self.radio_level, int(self.radio_paused)
         p.grain_wash = getattr(c, "wash", 0.0)
+        for key, value in self.breaks.items():
+            setattr(p, f"break_{key}", value)
         self.lib.tc_set_params(self.handle, ctypes.byref(p))
         n = n // 48 * 48
         out = self._out if n == BLOCK else (ctypes.c_int16 * (n * CHANNELS))()

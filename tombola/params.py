@@ -8,6 +8,7 @@ from rings import RATIOS
 from arp import MODES as ARP_MODES
 from clock import QUANTS, RATIOS as CLOCK_RATIOS
 from radio import SOURCES as RADIO_SOURCES
+BREAK_MODES = ("SLICE", "REPITCH")
 from native import ENGINES, EXCITERS, GRAIN_MODES, MOD_MODES, WARP_CARRIERS
 from synth import INSTRUMENTS, RING_TIMBRES, Mixer
 from ui import VISUALS
@@ -34,7 +35,7 @@ RESONATOR_MODELS = ("MODAL", "SYMPATH", "STRING", "FM", "SYMP-Q", "STR+REV")
 RENAMED = {"instr": {"RINGS": RESONATOR}, "chord": {"MARBLES": RANDOM}}
 # Settings renamed since earlier versions (old key -> new key), migrated the same way.
 RENAMED_KEYS = {"dplay": "on_drums", "dbpm": "bpm"}
-TIMED = ("BALLS", "RINGS", "CHORDS", "DRUMS", "MODS")       # tabs that follow the master clock
+TIMED = ("BALLS", "RINGS", "CHORDS", "DRUMS", "MODS", "BREAKS")       # tabs that follow the master clock
 SYNC_PAGE_SWAPS = {"RINGS": ("rsync", "speed", "rbars"), "MODS": ("msync", "mrate", "mbars")}
 # With INSTR on RESONATOR the BALLS page swaps ATTACK/RELEASE for the resonator's controls.
 # MODS lanes can sweep these (OFF first; the order is the native core's mod_slot()).
@@ -71,6 +72,9 @@ PAGES = {
     "MODS": (("key", "scale", "mmode", "msync", "visual", "window"),
              ("mrate", "mshape", "mslope", "msmooth", "mshift", "mto1", "mdep1", "mto2", "mdep2",
               "mto3", "mdep3", "mto4", "mdep4", "bpm", "clk_mods")),
+    "BREAKS": (("bmode", "bslices", "bbars", "borig", "visual", "window"),
+               ("bjump", "bstut", "brev", "bstop", "bcrush", "bfilter", "bgate", "bpitch", "bvol", "bpm",
+                "clk_breaks")),
     "RADIO": (("rsrc", "visual", "window"),
               ("radvol",)),
 }
@@ -97,6 +101,9 @@ RANDOM_RANGES = {
     "mmode": None, "mrate": (0.05, 2), "mshape": None, "mslope": None, "msmooth": None, "mshift": None,
     "mto1": None, "mto2": None, "mto3": None, "mto4": None, "mdep1": (-60, 60), "mdep2": (-60, 60),
     "mdep3": (-60, 60), "mdep4": (-60, 60),
+    "bjump": (0, 60), "bstut": (0, 40), "brev": (0, 30), "bstop": (0, 20), "bcrush": (0, 30),
+    "bfilter": (-40, 40), "bgate": (50, 100),
+    # BREAKS' MODE, SLICES, BARS, ORIG and PITCH are left out: r never re-cuts or retunes the loop
     "rbars": None, "mbars": None, "cbars": None,         # QUANT and SYNC stay: r never knocks a tab out of time
     **{f"clk_{page.lower()}": ("/4", "x2") for page in TIMED},
 }
@@ -235,8 +242,22 @@ def make_params():
         _p("msync", "SYNC", ("OFF", "ON"), "ON"),                # mods cycle in bars of their clock
         _p("mbars", "CYCLE", ("1/4", "1/2", "1", "2", "4", "8", "16"), "4", "{} BAR"),
         # Each tab's on/off (o); not on any page, kept out of r and u
-        *(_p(f"on_{page.lower()}", "ON", ("OFF", "ON"), "OFF" if page in ("DRUMS", "RADIO") else "ON")
-          for page in ("BALLS", "RINGS", "CHORDS", "GRAINS", "DRUMS", "WARP", "MODS", "RADIO")),
+        *(_p(f"on_{page.lower()}", "ON", ("OFF", "ON"), "OFF" if page in ("DRUMS", "BREAKS", "RADIO") else "ON")
+          for page in ("BALLS", "RINGS", "CHORDS", "GRAINS", "DRUMS", "WARP", "MODS", "BREAKS", "RADIO")),
+        # BREAKS page: a sliced drum break (see breaks.py and native/breaks.h)
+        _p("bmode", "MODE", BREAK_MODES, "SLICE"),                # slices keep pitch / the break is sped up
+        _p("bslices", "SLICES", (8, 16, 32), 16),
+        _p("bbars", "BARS", ("AUTO", 1, 2, 4, 8), "AUTO", "{} BAR"),     # loop length
+        _p("borig", "ORIG", ("AUTO", *range(60, 201)), "AUTO", "{} BPM"),   # the break's own tempo
+        _p("bjump", "JUMP", range(0, 101, 5), 20, "{}%"),         # chance a step plays a random slice
+        _p("bstut", "STUTTER", range(0, 101, 5), 10, "{}%"),      # ... retriggers its slice
+        _p("brev", "REVERSE", range(0, 101, 5), 5, "{}%"),
+        _p("bstop", "TAPESTOP", range(0, 101, 5), 0, "{}%"),
+        _p("bcrush", "CRUSH", range(0, 101, 5), 0, "{}%"),
+        _p("bfilter", "FILTER", range(-100, 101, 5), 0, "{:+d}%"),  # minus low-pass, plus high-pass
+        _p("bgate", "GATE", range(5, 101, 5), 100, "{}%"),        # how much of each step sounds
+        _p("bpitch", "PITCH", range(-12, 13), 0, "{:+d}"),
+        _p("bvol", "VOL", range(0, 101, 5), 70, "{}%"),
         # RADIO page
         _p("rsrc", "SOURCE", RADIO_SOURCES, "YOUTUBE"),
         _p("radvol", "VOL", range(0, 101, 5), 50, "{}%"),
@@ -329,17 +350,23 @@ def load_radio(path=CONFIG):
     return query[:120] if isinstance(query, str) else ""
 
 
+def load_break(path=CONFIG):
+    """The BREAKS page's last break (search words, file path or cached name)."""
+    name = _read(path).get("break_query", "")
+    return name[:200] if isinstance(name, str) else ""
+
+
 def load_seed(path=CONFIG):
     """The chord loop's seed from last time, or None."""
     seed = _read(path).get("loop_seed")
     return seed if isinstance(seed, int) and 0 < seed < 2 ** 31 else None
 
 
-def save_params(params, path=CONFIG, history=(), radio_query="", loop_seed=None):
+def save_params(params, path=CONFIG, history=(), radio_query="", loop_seed=None, break_query=""):
     """Write atomically: a kill mid-save leaves the previous file, never a broken one."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.tmp"
     with open(tmp, "w") as f:
         json.dump({"version": CONFIG_VERSION, **snapshot(params), "history": list(history)[-HISTORY_MAX:],
-                   "radio_query": radio_query, "loop_seed": loop_seed}, f)
+                   "radio_query": radio_query, "loop_seed": loop_seed, "break_query": break_query}, f)
     os.replace(tmp, path)

@@ -18,10 +18,11 @@ from marbles import ChordSequencer, LoopSequencer
 import native
 from params import (CONFIG, DEGREES, HISTORY_MAX, PAGES, PROGRESSIONS, RANDOM, RANDOM_RANGES, SHARED, random_keys,  # noqa: F401
                     MOD_TARGETS, PHYSICAL, RESONATOR, RESONATOR_MODELS, SYNTH, WARP_ALGOS,
-                    apply_snapshot, load_history, load_params, load_radio, load_seed, make_params, page_params, save_params,
+                    apply_snapshot, load_break, load_history, load_params, load_radio, load_seed, make_params, page_params, save_params,
                     snapshot)
 from physics import BALL_SIZES, World
 from radio import Radio
+import breaks as breaks_mod
 from backdrop import FPS as BACKDROP_FPS, Backdrop, scene_commands
 from resonator import STRENGTHS, RenderPool, strength_step
 from rings import TAU, Rings
@@ -87,6 +88,9 @@ class Engine:
         self.last_bar = None                     # BARS chord clock: bar of the last check
         self.radio = Radio(self.mixer)
         self.radio_query = ""                    # the RADIO tab's last search
+        self.breaks = breaks_mod.BreakLoader()
+        self.break_query = ""                    # the BREAKS tab's break
+        self._break_loop = None                  # what the core has: (loader version, start, bpm, bars)
         lib = native.load() if isinstance(self.mixer, native.NativeMixer) else None
         self.sequencer = (LoopSequencer(lambda seed: native.RandomSource(lib, seed)) if lib
                           else ChordSequencer(rng=self.rng))
@@ -171,6 +175,46 @@ class Engine:
                         (("balls", "BALLS"), ("rings", "RINGS"), ("grains", "GRAINS"), ("drums", "DRUMS"),
                          ("warp", "WARP"), ("radio", "RADIO"))})
         m.radio_level = pc("radvol")
+        m.breaks.update(on=float(self.tab_on("BREAKS")), level=pc("bvol") * 1.2, ratio=self.ratio("BREAKS"),
+                        slices=self.v("bslices"), repitch=int(self.v("bmode") == "REPITCH"),
+                        pitch=float(self.v("bpitch")), jump=pc("bjump"), stutter=pc("bstut"), reverse=pc("brev"),
+                        stop=pc("bstop"), crush=pc("bcrush"), filter=pc("bfilter"), gate=pc("bgate"))
+        self.sync_breaks()
+
+    def break_loop(self):
+        """(start frame, bpm, bars) of the loaded break, with ORIG and BARS overriding the guesses."""
+        start, bpm, bars = self.breaks.info
+        orig, length = self.v("borig"), self.v("bbars")
+        return start, float(bpm if orig == "AUTO" else orig), bars if length == "AUTO" else length
+
+    def sync_breaks(self):
+        """Load a break when the tab is on and has none; hand the core a new loop when it changed.
+        Called on every change and every frame (loads finish in the background)."""
+        if not self.native:
+            return
+        loader = self.breaks
+        if self.tab_on("BREAKS") and loader.status == "EMPTY" and not loader.missing():
+            loader.load(self.break_query or breaks_mod.DEFAULT)
+        if loader.status != "READY":
+            return
+        self.break_query = loader.name
+        loop = (loader.version, *self.break_loop())
+        if loop != self._break_loop:
+            self._break_loop = loop
+            _, start, bpm, bars = loop
+            self.mixer.break_load(breaks_mod.loop_bytes(loader.pcm, start, bpm, bars))
+            self.mixer.breaks["beats"] = float(bars * BEATS_PER_BAR)
+
+    def load_break(self, query=None, step=0):
+        """A new break (search words, a file path or a cached name), or step through the cached
+        ones (step -1 / 1); switches the tab on."""
+        if step:
+            self.breaks.step(step)
+        else:
+            self.breaks.load(query)
+        if self.v("on_breaks") != "ON":
+            self.params["on_breaks"].index = 1
+            self.apply()
 
     def sync_radio(self):
         """Start the radio when its tab is on (last search, or the track it was on); stop it when off."""
@@ -465,8 +509,8 @@ class Engine:
         self.chord_step = 0
 
     def save_preset(self, slot):
-        presets.save(slot, snapshot(self.params.values()), self.loop_seed, self.radio_query,
-                     self.preset_dir)
+        presets.save(slot, {**snapshot(self.params.values()), "break_query": self.break_query}, self.loop_seed,
+                     self.radio_query, self.preset_dir)
 
     def load_preset(self, slot):
         """Settings and chord loop from a slot; u undoes it. Returns False when the slot is empty."""
@@ -474,6 +518,7 @@ class Engine:
         if saved is None:
             return False
         settings, seed, query = saved
+        break_query = settings.pop("break_query", "")
         self.history = (self.history + [{**snapshot(self.params.values()),
                                          "loop_seed": self.loop_seed}])[-HISTORY_MAX:]
         apply_snapshot(self.params.values(), settings)
@@ -483,6 +528,10 @@ class Engine:
             self.radio_query = query
             self.radio.results = []
             self.radio.stop()
+        if isinstance(break_query, str) and break_query and break_query != self.break_query:
+            self.break_query = break_query[:200]      # the preset's break (from the cache when it was loaded before)
+            if self.native:
+                self.breaks.load(self.break_query)
         self.apply()
         self.prewarm()
         return True
@@ -538,6 +587,7 @@ class Menu:
         self.cursor = {p: len(PAGES[p][0]) for p in self.pages}   # start on the first knob
         self.help = False                        # ?: explain the selected setting
         self.radio_list = None                   # RADIO track list when open: {"sel", "sbuf"}
+        self.break_input = None                  # BREAKS search being typed (/), else None
         self.pending = None                      # "save" / "load": waiting for a slot digit (P / L)
         self.toast = None                        # (text, until): a short note on the bottom line
 
@@ -708,6 +758,60 @@ def radio_list_key(data, i, engine, menu):
     return i + size
 
 
+BREAK_STEPS = {b"<": -1, b",": -1, b">": 1, b".": 1}
+
+
+def break_input_key(data, i, engine, menu):
+    """One key while a BREAKS search is typed: Enter loads, Esc cancels. Returns the next index."""
+    if data.startswith(b"\x1b[", i):              # arrows: ignored while typing
+        return i + 3
+    byte = data[i:i + 1]
+    if byte == b"\x1b":
+        menu.break_input = None
+    elif byte in (b"\r", b"\n"):
+        if menu.break_input.strip():
+            engine.load_break(menu.break_input)
+        menu.break_input = None
+    elif byte in (b"\x7f", b"\x08"):
+        menu.break_input = menu.break_input[:-1]
+    else:
+        size = 1 if data[i] < 0xC0 else 2 if data[i] < 0xE0 else 3 if data[i] < 0xF0 else 4
+        ch = data[i:i + size].decode("utf-8", "ignore")
+        if ch.isprintable() and len(menu.break_input) < 200:
+            menu.break_input += ch
+        return i + size
+    return i + 1
+
+
+def handle_breaks_input(data, engine, menu):
+    """Keys on the BREAKS page: / searches, < > step through loaded breaks, the rest as usual.
+    Returns False to quit."""
+    i = 0
+    while i < len(data):
+        if menu.page != "BREAKS":
+            return all(handle_key(k, engine, menu) for k in parse_keys(data[i:]))
+        if menu.break_input is not None:
+            i = break_input_key(data, i, engine, menu)
+            continue
+        byte = data[i:i + 1]
+        if not menu.pending and byte == b"/":
+            menu.break_input = ""
+            i += 1
+            continue
+        if not menu.pending and byte in BREAK_STEPS:
+            engine.load_break(step=BREAK_STEPS[byte])
+            i += 1
+            continue
+        seq = next((s for s in KEYMAP if data.startswith(s, i)), None)
+        if seq is None:
+            i += 1
+            continue
+        if not handle_key(KEYMAP[seq], engine, menu):
+            return False
+        i += len(seq)
+    return True
+
+
 def handle_radio_input(data, engine, menu):
     """Keys on the RADIO page. Returns False to quit."""
     i = 0
@@ -738,6 +842,7 @@ def run(output_factory, config=CONFIG):
     engine = Engine(params)
     engine.history = load_history(config)
     engine.radio_query = load_radio(config)
+    engine.break_query = load_break(config)
     seed = load_seed(config)
     if seed:
         engine.reseed_loop(seed)                 # the same chord loop as last time
@@ -772,13 +877,17 @@ def run(output_factory, config=CONFIG):
                 if menu.page == "RADIO":
                     if not handle_radio_input(data, engine, menu):
                         return
+                elif menu.page == "BREAKS":
+                    if not handle_breaks_input(data, engine, menu):
+                        return
                 elif not all(handle_key(k, engine, menu) for k in parse_keys(data)):
                     return
-                save_params(params, config, engine.history, engine.radio_query, engine.loop_seed)   # every change sticks
+                save_params(params, config, engine.history, engine.radio_query, engine.loop_seed, engine.break_query)   # every change sticks
             while acc >= PHYS_DT:
                 if engine.on:
                     engine.step(PHYS_DT)
                 acc -= PHYS_DT
+            engine.sync_breaks()                 # a break finished loading: hand it to the core
             cols, rows = shutil.get_terminal_size()
             fx.update(engine.mixer, now)
             sync_window(window, engine, fx, now)
@@ -792,7 +901,7 @@ def run(output_factory, config=CONFIG):
         window.stop()
         output.stop()
         engine.close()
-        save_params(params, config, engine.history, engine.radio_query, engine.loop_seed)
+        save_params(params, config, engine.history, engine.radio_query, engine.loop_seed, engine.break_query)
 
 
 def sync_window(window, engine, fx, now=None):
@@ -874,7 +983,26 @@ def radio_view(engine, menu):
             "sel": lst["sel"] if lst else None, "sbuf": lst["sbuf"] if lst else None}
 
 
-BANNERS = {"CHORDS": chord_row, "DRUMS": drum_row, "WARP": warp_row, "MODS": mods_row}
+BREAK_GLYPHS = ((1, "≡"), (2, "◂"), (4, "↓"), (8, "#"))     # stutter, reverse, tape stop, crush
+
+
+def breaks_row(engine):
+    """(title, cells, tight) for BREAKS: the break, its tempo, and its slices (the playing one lit)."""
+    if not engine.native:
+        return "BREAKS 48K ONLY", [], True
+    loader = engine.breaks
+    if loader.status != "READY":
+        why = loader.missing() or loader.status
+        return (f"{why} {loader.name.upper()[:24]}" if loader.name else why), [], True
+    _, bpm, bars = engine.break_loop()
+    title = f"{loader.name.upper()[:20]} {bpm:.0f}BPM {bars}BAR"
+    playing, fx = engine.mixer.break_slice() if engine.tab_on("BREAKS") else (-1, 0)
+    glyph = next((g for bit, g in BREAK_GLYPHS if fx & bit), "▸")
+    return title, [(glyph if k == playing else "·", k == playing, False)
+                   for k in range(engine.v("bslices"))], True
+
+
+BANNERS = {"CHORDS": chord_row, "DRUMS": drum_row, "WARP": warp_row, "MODS": mods_row, "BREAKS": breaks_row}
 
 
 def ui_state(engine, menu, output=None, fx=None, window=None):
@@ -896,6 +1024,8 @@ def ui_state(engine, menu, output=None, fx=None, window=None):
 
 def preset_prompt(engine, menu):
     """Bottom-line text while P / L waits for a slot, or a fresh toast; None otherwise."""
+    if menu.break_input is not None:
+        return f"BREAK: {menu.break_input}▌  (Enter loads, Esc cancels; search words or a file path)"
     if menu.pending == "save":
         return "SAVE PRESET TO 1-9 (other key cancels)"
     if menu.pending == "load":
