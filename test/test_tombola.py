@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for the tombola module. Run: python3 test/test_tombola.py"""
+import ctypes
 import json
 import math
 import re
@@ -689,6 +690,17 @@ class NativeCoreTest(unittest.TestCase):
             self.assertGreater(self.mag(mono, 220.0), 5 * self.mag(mono, 220.0 * 2 ** (-1 / 12)), model)
             self.assertGreater(self.rms([a - b for a, b in zip(left, right)]), 0.2 * self.rms(left), model)
 
+    def test_engines_wake_from_sleep(self):
+        """Silent engines skip their DSP; the next hit must sound just as it does fresh."""
+        for hit in ("strike", "synth_hit", "physical_hit"):
+            fresh, slept = self.mixer(), self.mixer()
+            self.run_for(slept, 2.0)                      # long past the 100 ms sleep
+            getattr(fresh, hit)(57, 1.0)
+            getattr(slept, hit)(57, 1.0)
+            a, b = self.rms(self.run_for(fresh, 0.3)[0]), self.rms(self.run_for(slept, 0.3)[0])
+            self.assertGreater(a, 50, hit)
+            self.assertAlmostEqual(b / a, 1.0, delta=0.25, msg=hit)
+
     def test_harder_strikes_are_louder(self):
         soft, hard = self.mixer(), self.mixer()
         soft.strike(57, 0.2)
@@ -988,12 +1000,12 @@ class NativeCoreTest(unittest.TestCase):
         self.assertTrue(straight[1][8] > 192 and straight[1][24] > 192)     # backbeat
         self.assertGreater(hits(1.0, 1.0), 2 * hits(0.0, 0.0))
 
-    def test_warp_is_off_at_mix_zero_and_level_matched_when_on(self):
-        def run(**warp):
+    def test_fx_warp_is_off_at_mix_zero_and_level_matched_when_on(self):
+        def run(mix=0.0, algo=0.5, drive=0.5):          # slot A on WARP, the rings its carrier
             m = self.mixer()
             m.bed = 0.3
             m.synth["engine"] = 8
-            m.warp.update(**warp)
+            m.fx.update(types=(6, 0, 0), ins=(2, 0, 0), mix=(mix, 0, 0), p1=(algo, .5, .5), p3=(drive, .5, .5))
             return self.run_for(m, 1.5, lambda mm, b: (mm.set_rings([(48, .8), (55, .7)]),
                                                      b % 25 == 0 and mm.synth_hit(60, .8)))[0]
         dry = run(mix=0.0)
@@ -1040,7 +1052,7 @@ class NativeCoreTest(unittest.TestCase):
         self.assertGreater(max(tilts) - min(tilts), 15)
         state = app.ui_state(e, app.Menu(list(e.params.values())))
         menu = app.Menu(list(e.params.values()))
-        for page, title in (("DRUMS", "STOP"), ("WARP", "OFF"), ("MODS", "MODS")):
+        for page, title in (("DRUMS", "STOP"), ("FX", "FX"), ("MODS", "MODS")):
             menu.page = page
             banner = app.ui_state(e, menu)["banner"]
             self.assertEqual(banner[0], title)
@@ -1344,7 +1356,7 @@ class AppTest(unittest.TestCase):
         self.assertEqual(menu.page, "CHORDS")
         app.handle_key("page", e, menu)
         self.assertEqual(menu.page, "GRAINS")
-        for page in ("DRUMS", "WARP", "MODS", "BREAKS", "RADIO"):
+        for page in ("DRUMS", "FX", "MODS", "BREAKS", "RADIO"):
             app.handle_key("page", e, menu)
             self.assertEqual(menu.page, page)
         app.handle_key("page", e, menu)                     # nine pages, then back round
@@ -1506,7 +1518,7 @@ class AppTest(unittest.TestCase):
         app.handle_key("help", e, menu)
         self.assertIsNone(app.ui_state(e, menu)["help"])
 
-    def test_digits_pick_mods_movers_and_warp_carriers(self):
+    def test_digits_pick_mods_movers_and_fx_sources(self):
         e = app.Engine(app.make_params())
         menu = app.Menu(list(e.params.values()))
         menu.page = "MODS"
@@ -1515,10 +1527,13 @@ class AppTest(unittest.TestCase):
             self.assertEqual(menu.selected().key, f"mto{n}")
         app.handle_key(("digit", 7), e, menu)                            # no mover 7: stays put
         self.assertEqual(menu.selected().key, "mto4")
-        menu.page = "WARP"
-        for n, carrier in ((3, "SINE"), (2, "DRUMS"), (5, "SAW")):
+        menu.page = "FX"
+        menu.focus(e.params["fbp2"])                                    # a slot B knob: digits patch slot B
+        self.assertEqual(e.v("fbin"), "·R····")
+        for n, sources in ((1, "BR····"), (6, "BR···♪"), (2, "B····♪"), (7, "BRGDK♪"), (7, "······")):
             app.handle_key(("digit", n), e, menu)
-            self.assertEqual(e.v("wcar"), carrier)
+            self.assertEqual(e.v("fbin"), sources)
+        self.assertEqual(e.v("fain"), "B·····")                          # slot A untouched
 
     def test_arpeggiator_port_walks_like_the_original(self):
         from arp import Arpeggiator
@@ -1930,7 +1945,7 @@ class AppTest(unittest.TestCase):
         page_labels = {"BALLS": ("GRAV", "BOUNCE", "SHAPE"), "RINGS": ("RINGS", "MOONS", "ORBIT", "PAD", "FLOOR", "BPM", "CLK"),
                        "GRAINS": ("DENSITY", "SIZE", "POSITION", "TEXTURE", "FEEDBACK", "SOURCE"),
                        "CHORDS": ("CLOCK", "CHANCE", "LENGTH", "DEJA VU", "BIAS"),
-                       "DRUMS": ("BPM", "MAP X", "CHAOS", "KICK", "HATS"), "WARP": ("CARRIER", "ALGO", "MIX"),
+                       "DRUMS": ("BPM", "MAP X", "CHAOS", "KICK", "HATS"), "FX": ("A TYPE", "A IN", "C MIX"),
                        "MODS": ("CYCLE", "SHAPE", "SHIFT", "TO 1", "DEPTH", "SYNC"), "RADIO": ("VOL", "YOUTUBE"),
                        "BREAKS": ("SLICES", "JUMP", "FILL", "SEQ", "FILTER", "CLK", "VIEW")}
         for mode, is_glyph in (("PIXEL", lambda c: c in "▀▄█"),
@@ -2212,6 +2227,32 @@ class PresetTest(unittest.TestCase):
         self.assertEqual(runs[0], runs[1])
 
 
+class ScreenDiffTest(unittest.TestCase):
+    """The pane only rewrites rows that changed: less for the terminal to draw."""
+
+    def frame(self, *rows):
+        return "\x1b[H" + "".join(f"\x1b[{r};1H\x1b[2K{t}" for r, t in enumerate(rows, 1))
+
+    def test_first_frame_and_resize_write_everything(self):
+        screen = ui.Screen()
+        first = self.frame("a", "b")
+        self.assertEqual(screen.update(first, (80, 2)), first)
+        self.assertEqual(screen.update(first, (90, 2)), first)
+
+    def test_only_changed_rows(self):
+        screen = ui.Screen()
+        screen.update(self.frame("a", "b", "c"), (80, 3))
+        self.assertEqual(screen.update(self.frame("a", "B", "c"), (80, 3)), "\x1b[2;1H\x1b[2KB")
+        self.assertEqual(screen.update(self.frame("a", "B", "c"), (80, 3)), "")
+
+    def test_knob_width_follows_label(self):
+        p = next(p for p in app.make_params() if p.key == "fap1")
+        p.label = "A X"
+        narrow = ui._knob_inner(p)
+        p.label = "A A VERY LONG NAME"
+        self.assertGreater(ui._knob_inner(p), narrow)
+
+
 class WindowLayoutTest(unittest.TestCase):
     def test_window_on_every_tab_gets_knobs_and_no_second_scene(self):
         ps = app.make_params()
@@ -2238,6 +2279,132 @@ class BreakHintTest(unittest.TestCase):
         for width in (40, 80, 160):
             plain = re.sub(r"\x1b\[[0-9;]*m", "", ui._hints(width, "BREAKS"))
             self.assertTrue(plain.startswith("l / pick break  < > prev/next break"), (width, plain))
+
+
+@unittest.skipUnless(LIB, "native core not built (cd native && make)")
+class FxNativeTest(unittest.TestCase):
+    SR = NativeCoreTest.SR
+    mixer, run_for, rms = NativeCoreTest.mixer, NativeCoreTest.run_for, staticmethod(NativeCoreTest.rms)
+    TYPES = native.FX_TYPES
+
+    def rings(self, seconds, fx=None, each=None):
+        """Left channel of a steady ring chord, slot A set from fx."""
+        m = self.mixer()
+        m.bed = 0.4
+        if fx:
+            m.fx.update(fx)
+
+        def tick(mm, b):
+            mm.set_rings([(57, 1.0), (64, 0.8)])
+            if each:
+                each(mm, b)
+        return self.run_for(m, seconds, tick)[0]
+
+    def slot(self, kind, mix=1.0, ins=2, p=(0.5, 0.5, 0.5)):
+        return dict(types=(self.TYPES.index(kind), 0, 0), ins=(ins, 0, 0), mix=(mix, 0, 0),
+                    p1=(p[0], .5, .5), p2=(p[1], .5, .5), p3=(p[2], .5, .5))
+
+    def test_params_mirror_matches_the_core(self):
+        self.assertEqual(LIB.tc_params_size(), ctypes.sizeof(native.TcParams))
+
+    def test_every_type_changes_the_sound(self):
+        dry = self.rings(1.5)
+        for kind in self.TYPES[1:]:
+            wet = self.rings(1.5, self.slot(kind))
+            diff = [a - b for a, b in zip(wet[24000:], dry[24000:])]
+            self.assertGreater(self.rms(diff), 150, kind)              # the effect alone, not the dry chord
+            self.assertLess(max(map(abs, wet)), 32001, kind)
+
+    def test_mix_zero_and_unpatched_slots_are_silent(self):
+        dry = self.rings(1.0)
+        self.assertEqual(dry, self.rings(1.0, self.slot("REVERB", mix=0.0)))
+        self.assertEqual(dry, self.rings(1.0, self.slot("REVERB", ins=1)))      # hears only the balls: none
+        self.assertEqual(dry, self.rings(1.0, self.slot("REVERB", ins=8)))      # ... or the drums: off
+
+    def test_insert_types_replace_what_they_take(self):
+        dry = self.rings(1.5)
+        shut = self.rings(1.5, self.slot("FILTER", p=(0.0, 0.0, 0.0)))   # low-pass at 20 Hz, MIX 100
+        self.assertLess(self.rms(shut[24000:]), 0.15 * self.rms(dry[24000:]))
+        half = self.rings(1.5, self.slot("FILTER", mix=0.5, p=(0.0, 0.0, 0.0)))
+        self.assertGreater(self.rms(half[24000:]), 0.3 * self.rms(dry[24000:]))
+
+    def test_delay_echoes_on_the_clock(self):
+        def run(mix):
+            m = self.mixer()
+            m.synth["engine"] = 8
+            m.clock["bpm"] = 120.0
+            m.fx.update(self.slot("DELAY", mix=mix, ins=1, p=(5.5 / 9, 0.0, 1.0)))   # 1/4 = 0.5 s, one echo
+            return self.run_for(m, 1.2, lambda mm, b: b == 0 and mm.synth_hit(60, 1.0))[0]
+        wet = [a - b for a, b in zip(run(1.0), run(0.0))]
+        env = [self.rms(wet[i:i + 480]) for i in range(0, len(wet) - 480, 480)]       # 10 ms frames
+        first = next(i for i, v in enumerate(env) if v > 0.2 * max(env))
+        self.assertAlmostEqual(first * 0.01, 0.5, delta=0.03)
+
+    def test_type_change_starts_clean(self):
+        def each(mm, b):
+            if b == 150:                     # ~1.5 s of reverb, then REVERB -> DELAY
+                mm.fx["types"] = (self.TYPES.index("DELAY"), 0, 0)
+        out = self.rings(2.0, self.slot("REVERB", p=(1.0, 0.0, 1.0)), each)
+        jump = max(abs(out[i] - out[i - 1]) for i in range(150 * native.BLOCK, 150 * native.BLOCK + 4800))
+        steady = max(abs(out[i] - out[i - 1]) for i in range(48000, 52800))
+        self.assertLess(jump, 3 * steady + 200)
+
+    def test_three_heavy_slots_render_far_faster_than_real_time(self):
+        m = self.mixer()
+        m.bed = 0.5
+        m.set_rings([(45, 1), (52, 1), (57, 1), (61, 1)])
+        heavy = [self.TYPES.index(k) for k in ("WARP", "SHIMMER", "REVERB")]
+        m.fx.update(types=tuple(heavy), ins=(63, 63, 63), mix=(1.0, 1.0, 1.0))
+        start = time.perf_counter()
+        self.run_for(m, 5, lambda mm, b: mm.synth_hit(57 + b % 12, 0.8) if b % 20 == 0 else None)
+        self.assertLess(time.perf_counter() - start, 2.0)              # 5 s of audio
+
+
+class FxSettingsTest(unittest.TestCase):
+    OLD = {"wcar": "DRUMS", "walgo": 60, "wtimb": 30, "wdrive": 70, "wmix": 40, "on_warp": "OFF",
+           "mto1": "WARP ALGO", "mto2": "WARP TIMB"}
+
+    def test_an_old_warp_becomes_slot_a(self):
+        ps = app.make_params()
+        app.apply_snapshot(ps, self.OLD)
+        v = {p.key: p.value for p in ps}
+        self.assertEqual((v["fatype"], v["fain"], v["famix"], v["fap1"], v["fap2"], v["fap3"]),
+                         ("WARP", "···DK·", 40, 60, 30, 70))
+        self.assertEqual((v["on_fx"], v["mto1"], v["mto2"]), ("OFF", "FX A P1", "FX A P2"))
+        self.assertEqual(v["fbtype"], "OFF")
+
+    def test_a_warp_that_was_off_leaves_the_slots_alone(self):
+        ps = app.make_params()
+        app.apply_snapshot(ps, {**self.OLD, "wmix": 0, "wcar": "SAW"})
+        self.assertEqual(next(p for p in ps if p.key == "fatype").value, "OFF")
+        ps = app.make_params()
+        app.apply_snapshot(ps, {**self.OLD, "wcar": "SAW"})               # oscillator carrier: A hears nothing
+        self.assertEqual(next(p for p in ps if p.key == "fain").value, "······")
+
+    def test_old_presets_and_history_migrate_too(self):
+        e = app.Engine(app.make_params())
+        e.preset_dir = tempfile.mkdtemp()
+        with open(app.presets.path(2, e.preset_dir), "w") as f:
+            json.dump(self.OLD, f)
+        self.assertTrue(e.load_preset(2))
+        self.assertEqual((e.v("fatype"), e.v("famix")), ("WARP", 40))
+        e.history.append(dict(self.OLD, wmix=80))
+        e.undo()
+        self.assertEqual(e.v("famix"), 80)
+
+    def test_mods_targets_keep_the_core_order(self):
+        self.assertEqual(app.MOD_TARGETS.index("FX A P1"), 18)
+        self.assertEqual(app.MOD_TARGETS.index("TILT"), 23)
+        self.assertEqual(app.MOD_TARGETS[24:], ("FX A MIX", "FX B P1", "FX B MIX", "FX C P1", "FX C MIX"))
+
+    def test_knobs_are_named_and_explained_by_type(self):
+        e = app.Engine(app.make_params())
+        e.params["fbtype"].index = native.FX_TYPES.index("DELAY")
+        e.apply()
+        self.assertEqual([e.params[f"fbp{k}"].label for k in (1, 2, 3)], ["B TIME", "B FEEDBACK", "B TONE"])
+        self.assertIn("master clock", app.explain(e.params["fbp1"])[0])
+        e.params["fbp1"].index = e.params["fbp1"].values.index(60)
+        self.assertEqual(app.fxpage.detail(e.params, "b"), "1/4")
 
 
 if __name__ == "__main__":

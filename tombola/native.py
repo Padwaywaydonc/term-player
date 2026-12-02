@@ -24,7 +24,7 @@ ENGINES = ("VA-VCF", "PHASE-D", "6OP-A", "6OP-B", "6OP-C", "TERRAIN", "STRINGS",
 EXCITERS = ("STRIKE", "BOW", "BLOW", "ALL")
 SOURCES = ("ALL", "BALLS", "RINGS")
 GRAIN_MODES = ("GRANULAR", "STRETCH", "DELAY", "SPECTRAL", "SCATTER")
-WARP_CARRIERS = ("RINGS", "DRUMS", "SINE", "TRI", "SAW")
+WARP_CARRIERS = ("RINGS", "DRUMS", "SINE", "TRI", "SAW")   # the old WARP tab's carriers (settings migrate)
 MOD_MODES = ("PHASE", "FREQ", "AMP")
 GROUPS = {"balls": 0}
 
@@ -73,8 +73,14 @@ class TcParams(ctypes.Structure):     # mirrors Params in native/tombola_core.cc
                 ("break_reverse", ctypes.c_float), ("break_stop", ctypes.c_float), ("break_crush", ctypes.c_float),
                 ("break_filter", ctypes.c_float), ("break_gate", ctypes.c_float),
                 *((f"break_{k}", ctypes.c_float) for k in BREAK_FX[4:] + ("fill", "kick")),
-                ("break_only", ctypes.c_int), ("break_seq_mode", ctypes.c_int), ("break_seq_len", ctypes.c_int)]
-BUSES = ("balls", "rings", "grains", "drums", "warp", "radio")      # order of bus_on in the core
+                ("break_only", ctypes.c_int), ("break_seq_mode", ctypes.c_int), ("break_seq_len", ctypes.c_int),
+                ("fx_type", ctypes.c_int * 3), ("fx_in", ctypes.c_int * 3), ("fx_mix", ctypes.c_float * 3),
+                ("fx_p1", ctypes.c_float * 3), ("fx_p2", ctypes.c_float * 3), ("fx_p3", ctypes.c_float * 3),
+                ("fx_note", ctypes.c_float)]
+BUSES = ("balls", "rings", "grains", "drums", "fx", "radio")        # order of bus_on in the core
+# FX tab slot types (index = the core's FxType) and sources (bit = the core's source order).
+FX_TYPES = ("OFF", "REVERB", "DELAY", "CHORUS", "SHIMMER", "FILTER", "WARP", "CRUSH")
+FX_SOURCES = ("BALLS", "RINGS", "GRAINS", "DRUMS", "BREAKS", "RADIO")
 
 
 def load():
@@ -82,6 +88,12 @@ def load():
     try:
         lib = ctypes.CDLL(LIB)
     except OSError:
+        return None
+    try:
+        lib.tc_params_size.restype = ctypes.c_int
+        if lib.tc_params_size() != ctypes.sizeof(TcParams):
+            return None                  # built from another version: rebuild (cd native && make)
+    except AttributeError:
         return None
     lib.tc_create.restype = ctypes.c_void_p
     lib.tc_destroy.argtypes = [ctypes.c_void_p]
@@ -176,7 +188,8 @@ class NativeMixer:
         self.synth = dict(engine=8, harmonics=0.5, timbre=0.5, morph=0.5, decay=0.5, colour=0.5)
         self.ring_synth = dict(engine=-1, harmonics=0.5, timbre=0.5, morph=0.5)      # -1: built-in timbres
         self.physical = dict(exciter=0, geometry=0.5, brightness=0.5, damping=0.5, position=0.3, space=0.3)
-        self.warp = dict(carrier=0, algo=0.0, timbre=0.5, drive=0.5, mix=0.0, note=48.0)
+        self.fx = dict(types=(0, 0, 0), ins=(0, 0, 0), mix=(0.0, 0.0, 0.0), p1=(0.5,) * 3, p2=(0.5,) * 3,
+                       p3=(0.5,) * 3, note=48.0)
         self.drums = dict(play=0, bpm=120.0, x=0.5, y=0.5, chaos=0.0, density=(0.5, 0.5, 0.5), level=0.7,
                           tone=0.5, decay=0.5, note=28.0)
         self.mods = dict(mode=0, rate=0.2, shape=0.5, slope=0.5, smooth=0.5, shift=0.5,
@@ -318,9 +331,9 @@ class NativeMixer:
         p.ring_timbre2, p.ring_morph = rs["timbre"], rs["morph"]
         p.phys_exciter, p.phys_geometry, p.phys_brightness = ph["exciter"], ph["geometry"], ph["brightness"]
         p.phys_damping, p.phys_position, p.phys_space = ph["damping"], ph["position"], ph["space"]
-        w, d, m = self.warp, self.drums, self.mods
-        p.warp_carrier, p.warp_algo, p.warp_timbre = w["carrier"], w["algo"], w["timbre"]
-        p.warp_drive, p.warp_mix, p.warp_note = w["drive"], w["mix"], w["note"]
+        f, d, m = self.fx, self.drums, self.mods
+        p.fx_type[:], p.fx_in[:], p.fx_mix[:] = f["types"], f["ins"], f["mix"]
+        p.fx_p1[:], p.fx_p2[:], p.fx_p3[:], p.fx_note = f["p1"], f["p2"], f["p3"], f["note"]
         p.drum_play, p.drum_bpm, p.drum_x, p.drum_y, p.drum_chaos = d["play"], d["bpm"], d["x"], d["y"], d["chaos"]
         p.drum_density[:] = d["density"]
         p.drum_level, p.drum_tone, p.drum_decay, p.drum_note = d["level"], d["tone"], d["decay"], d["note"]

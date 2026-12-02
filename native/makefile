@@ -1,7 +1,7 @@
 # Builds the tombola audio core from the vendored DSP (MIT, see ../NOTICE).
 V        = vendor
 CXXFLAGS = -O2 -fPIC -DTEST -include cstdio -msse2 -Wno-unused-variable -Wno-unused-parameter -I$(V)/eurorack -I$(V)
-SOURCES  = tombola_core.cc mods.cc warp.cc scatter.cc break_analyse.cc \
+SOURCES  = tombola_core.cc mods.cc warp.cc scatter.cc fx.cc break_analyse.cc \
            $(V)/eurorack/rings/dsp/fm_voice.cc $(V)/eurorack/rings/dsp/part.cc \
            $(V)/eurorack/rings/dsp/resonator.cc $(V)/eurorack/rings/dsp/string.cc \
            $(V)/eurorack/rings/dsp/string_synth_part.cc $(V)/eurorack/rings/resources.cc \
@@ -64,7 +64,7 @@ SOURCES  = tombola_core.cc mods.cc warp.cc scatter.cc break_analyse.cc \
            $(V)/eurorack/beads/dsp/delay_clock.cc $(V)/eurorack/beads/dsp/delay_controller.cc \
            $(V)/eurorack/beads/dsp/mu_law.cc $(V)/eurorack/beads/dsp/processor.cc \
            $(V)/eurorack/beads/dsp/trigger_generator.cc $(V)/eurorack/beads/resources.cc
-HEADERS  = synth_voice.h mods.h drums.h warp.h scatter.h breaks.h
+HEADERS  = idle.h synth_voice.h mods.h drums.h warp.h scatter.h breaks.h fx.h
 TARGET   = ../tombola/libtombola_core.so
 
 $(TARGET): $(SOURCES) $(HEADERS) makefile

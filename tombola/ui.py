@@ -215,9 +215,15 @@ def _knob(label, value, selected, inner=6):
             f"{edge}╰{bar}╯{RESET}", lab)
 
 
+_KNOB_WIDTHS = {}                            # (key, label) -> box width: the values never change
+
+
 def _knob_inner(p):
     """Box width that fits the param's longest value and its label."""
-    return max(6, len(p.label) - 2, max(len(p.fmt.format(v)) for v in p.values) + 2)
+    key = (p.key, p.label)
+    if key not in _KNOB_WIDTHS:
+        _KNOB_WIDTHS[key] = max(6, len(p.label) - 2, max(len(p.fmt.format(v)) for v in p.values) + 2)
+    return _KNOB_WIDTHS[key]
 
 
 def _knob_rows(params, width):
@@ -234,11 +240,11 @@ def knob_layout_fits(state, cols, rows):
     """True when the full layout (scene + every setting as a knob) has room. With the scene
     drawn elsewhere (WINDOW backdrop or BEHIND) the knobs get its rows."""
     n = len(_knob_rows(state["side"] + state["knobs"], cols - 4))
-    scene_rows = MIN_SCENE_ROWS if _panel(state) or not _scene_elsewhere(state) else 0
+    scene_rows = MIN_SCENE_ROWS if _panel(state) or not scene_elsewhere(state) else 0
     return rows >= 3 + scene_rows + 4 * n + 1
 
 
-def _scene_elsewhere(state):
+def scene_elsewhere(state):
     """The world is already shown behind the pane (BEHIND) or in the window: don't draw it twice."""
     return _visual(state) == "BEHIND" or bool(state.get("window"))
 
@@ -273,7 +279,7 @@ def _hints(width, page="BALLS"):
             used += len(k) + len(label) + 3
         return "  ".join(keep)
     swap = {"RINGS": ("1-7", "chord"), "CHORDS": ("g x", "new/hold"), "GRAINS": ("f", "freeze"),
-            "MODS": ("1-4", "mover"), "WARP": ("1-5", "carrier")}.get(page)
+            "MODS": ("1-4", "mover"), "FX": ("1-7", "sources")}.get(page)
     hints = HINTS if swap is None else tuple(swap if h[1] == "shape" else h for h in HINTS)
     order = (0, 13, 14, 15, 3, 4, 5, 6, 12, 10, 11, 8, 1, 2, 9, 7)
     keep, used = set(), 0
@@ -495,8 +501,8 @@ def _panel(state):
 
 def _chord_row(state, width):
     """A page's one-line banner: the CHORDS loop (current lit, freshly regenerated in amber
-    with a dot), the DRUMS bar (tight: one column per step, accents in amber), WARP's
-    algorithm or the MODS lanes."""
+    with a dot), the DRUMS bar (tight: one column per step, accents in amber), the FX
+    slots or the MODS lanes."""
     if not state.get("banner"):
         return None
     title, cells, *tight = state["banner"]
@@ -519,7 +525,7 @@ def _render_compact(state, cols, rows, put):
     rings = state["rings"]
     ex, ey = rings.extent()
     side, knobs, sel = state["side"], state["knobs"], state["selected"]
-    if _scene_elsewhere(state):
+    if scene_elsewhere(state):
         cw = 0                                   # the scene is already behind the pane / the window
     else:
         cw = max(8, min(int(2 * rows * ex / ey), cols * 45 // 100))   # canvas cols matching ring aspect
@@ -582,7 +588,7 @@ def render(state, cols, rows):
     if _panel(state):
         for r, text in enumerate(_panel(state)(cols - 4, h)):
             put(top + r, 3, text)
-    elif not _scene_elsewhere(state):
+    elif not scene_elsewhere(state):
         for r, text in enumerate(scene(state, cols - 4, h)):
             put(top + r, 3, text)
 
@@ -603,9 +609,33 @@ def render(state, cols, rows):
 
 
 def _compose(place, rows):
-    out = ["\x1b[H"]
-    for r in range(1, rows + 1):
-        out.append(f"\x1b[{r};1H\x1b[2K")
-        for c, t in sorted(place.get(r, ())):
-            out.append(f"\x1b[{r};{c}H{t}")
-    return "".join(out)
+    return "\x1b[H" + "".join(_rows(place, rows))
+
+
+def _rows(place, rows):
+    """Each screen row as one string that clears and redraws it."""
+    return [f"\x1b[{r};1H\x1b[2K" + "".join(f"\x1b[{r};{c}H{t}" for c, t in sorted(place.get(r, ())))
+            for r in range(1, rows + 1)]
+
+
+class Screen:
+    """Writes only the rows that changed since the last frame: the terminal redraws less."""
+
+    REPAINT = 60                       # frames between full repaints: heals stray output
+
+    def __init__(self):
+        self.size, self.last, self.count = None, [], 0
+
+    def update(self, frame, size):
+        """frame: render()'s output. Returns what to write ('' when nothing changed)."""
+        lines = _ROW_START.split(frame)
+        self.count += 1
+        if size != self.size or len(lines) != len(self.last) or self.count % self.REPAINT == 0:
+            self.size, self.last = size, lines
+            return frame
+        changed = "".join(new for new, old in zip(lines, self.last) if new != old)
+        self.last = lines
+        return changed
+
+
+_ROW_START = re.compile(r"(?=\x1b\[\d+;1H\x1b\[2K)")

@@ -13,6 +13,9 @@
 #
 # Coordinates are world units (polygon circumradius 1, y up). EOF closes the
 # window. -Snapshot <png> renders the first frame to a file instead of showing.
+#
+# Light on the CPU: the window repaints only when a new frame has arrived, and
+# it is moved only when the terminal moved.
 param([string]$Snapshot = "", [int]$Width = 1200, [int]$Height = 700)
 
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
@@ -39,6 +42,10 @@ public class TombolaBackdrop : Form {
 
     IntPtr target;
     volatile string[] frame = new string[0];
+    volatile int version;                    // bumped per received frame
+    int drawn = -1;                          // the version last painted
+    RECT last;
+    int ticks;
 
     public TombolaBackdrop() {
         target = GetForegroundWindow();          // the terminal the user launched tombola from
@@ -69,24 +76,30 @@ public class TombolaBackdrop : Form {
         if (!Visible) Show();
         RECT r;
         GetWindowRect(target, out r);
-        SetWindowPos(Handle, target, r.L, r.T, r.R - r.L, r.B - r.T, SWP_NOACTIVATE);   // just below the terminal
-        Invalidate();
+        // Just below the terminal: re-placed when it moves (and once a second, in case the z-order changed).
+        if (r.L != last.L || r.T != last.T || r.R != last.R || r.B != last.B || ++ticks % 30 == 0) {
+            SetWindowPos(Handle, target, r.L, r.T, r.R - r.L, r.B - r.T, SWP_NOACTIVATE);
+            last = r;
+        }
+        if (version != drawn) Invalidate();      // repaint only for a new frame
     }
 
     void ReadFrames() {
         var lines = new List<string>();
         string line;
         while ((line = Console.In.ReadLine()) != null) {
-            if (line == "E") { frame = lines.ToArray(); lines.Clear(); }
+            if (line == "E") { frame = lines.ToArray(); lines.Clear(); version++; }
             else lines.Add(line);
         }
         try { BeginInvoke((MethodInvoker)Close); } catch (InvalidOperationException) { }
     }
 
-    protected override void OnPaint(PaintEventArgs e) { Draw(e.Graphics, ClientSize, frame); }
+    protected override void OnPaint(PaintEventArgs e) { drawn = version; Draw(e.Graphics, ClientSize, frame); }
 
     public static void Draw(Graphics g, Size size, string[] cmds) {
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.CompositingQuality = CompositingQuality.HighSpeed;
+        g.PixelOffsetMode = PixelOffsetMode.HighSpeed;
         g.Clear(Bg);
         float scale = 1, cx = size.Width / 2f, cy = size.Height / 2f;
         foreach (var cmd in cmds) {

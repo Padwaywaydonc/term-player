@@ -31,6 +31,7 @@
 
 #include "breaks.h"
 #include "drums.h"
+#include "fx.h"
 #include "mods.h"
 #include "scatter.h"
 #include "synth_voice.h"
@@ -98,11 +99,16 @@ struct Params {                        // mirrors TcParams in tombola/native.py
   float break_delay, break_comb, break_repeat, break_scratch, break_sweep, break_fuzz, break_loss,
         break_tight, break_pan, break_fill, break_kick;
   int break_only, break_seq_mode, break_seq_len;
+  // FX tab: three parallel slots (see fx.h). fx_in: source bits (balls, rings, grains, drums,
+  // breaks, radio). The warp_* fields above are no longer read (kept so the layout stays put).
+  int fx_type[3], fx_in[3];
+  float fx_mix[3], fx_p1[3], fx_p2[3], fx_p3[3];
+  float fx_note;                       // WARP's own oscillator plays the chord root
 };
 
 const int kRadioFrames = 48000 * 4;   // 4 s ring buffer the radio feeder thread fills
 
-enum { kBusBalls, kBusRings, kBusGrains, kBusDrums, kBusWarp, kBusRadio, kBuses };
+enum { kBusBalls, kBusRings, kBusGrains, kBusDrums, kBusFx, kBusRadio, kBuses };
 // BREAKS has its own faded gain (break_bus): bus_on above keeps its size for the Python side.
 
 const int kScatterMode = 4;            // grain_mode index of SCATTER (after the four cloud modes)
@@ -119,9 +125,12 @@ float* mod_slot(Params& p, int target) {
     case 11: return &p.res_position;    case 12: return &p.phys_geometry;
     case 13: return &p.phys_brightness; case 14: return &p.ring_timbre2;
     case 15: return &p.ring_morph;      case 16: return &p.ring_level;
-    case 17: return &p.reverb;          case 18: return &p.warp_algo;
-    case 19: return &p.warp_timbre;     case 20: return &p.drum_x;
+    case 17: return &p.reverb;          case 18: return &p.fx_p1[0];
+    case 19: return &p.fx_p2[0];        case 20: return &p.drum_x;
     case 21: return &p.drum_y;          case 22: return &p.drum_chaos;
+    case 24: return &p.fx_mix[0];       case 25: return &p.fx_p1[1];
+    case 26: return &p.fx_mix[1];       case 27: return &p.fx_p1[2];
+    case 28: return &p.fx_mix[2];
     default: return nullptr;            // 0 off; 23 TILT is applied by Python (it moves the rings)
   }
 }
@@ -242,6 +251,7 @@ struct Engine {
   std::vector<float> c_in_l, c_in_r, c_out_l, c_out_r;
   long grains = 0;                     // grain estimate for the visual sparks
   SynthVoice synth[4];                 // ball synth voices, round-robin
+  IdleGate res_idle, physical_idle;    // the resonator and the physical model sleep while silent
   int synth_next = 0;
   std::deque<Hit> synth_hits;
   SynthVoice ring_synth[4];            // ring chord voices when the ring timbre is a synth engine
@@ -273,7 +283,9 @@ struct Engine {
       if (g > 0) { l[i] += g * radio_buf[at] / 32768.0f; r[i] += g * radio_buf[at + 1] / 32768.0f; }
     }
   }
-  Warp warp;
+  FxSlot fx[3];
+  int fx_type_live[3] = {0, 0, 0};     // a TYPE change clears that slot's memory
+  float fx_gain[3] = {0, 0, 0};        // smoothed MIX (no clicks)
   Scatter scatter;
   // BREAKS: a new break (audio + slice table), pads and sequence edits are staged under lock
   // and taken at block start; the sequence and voice are copied back out for the banner.
@@ -339,7 +351,7 @@ struct Engine {
     physical.Init(physical_reverb);
     mods.init();
     drums.init();
-    warp.init();
+    for (auto& f : fx) f.init();
     scatter.init();
     // The new processors draw from the shared random generator while starting up: put it back
     // to its initial state so the voices start from the same noise as before they existed.
@@ -387,6 +399,11 @@ struct Engine {
         std::max(0, std::min(int(rings::RESONATOR_MODEL_LAST) - 1, p.res_model))));
     int poly = std::max(1, std::min(4, p.res_poly));
     if (poly != part.polyphony()) part.set_polyphony(poly);   // it reconfigures the voices: only on change
+    {
+      std::lock_guard<std::mutex> g(lock);
+      if (release_hits && !strikes.empty()) res_idle.wake();
+    }
+    if (res_idle.asleep()) return;
     rings::Patch patch;
     patch.structure = p.res_structure;
     patch.brightness = p.res_brightness;
@@ -414,10 +431,14 @@ struct Engine {
       part.Process(ps, patch, in, out, aux, kResonatorBlock);
       // With polyphony, odd and even voices come out on separate outputs: blend them so a
       // single strike sounds on both sides while the voices still spread across the field.
+      float rl[kResonatorBlock], rr[kResonatorBlock];
       for (int j = 0; j < kResonatorBlock; ++j) {
-        l[b + j] += kResonatorGain * (0.7f * out[j] + 0.3f * aux[j]);
-        r[b + j] += kResonatorGain * (0.3f * out[j] + 0.7f * aux[j]);
+        rl[j] = kResonatorGain * (0.7f * out[j] + 0.3f * aux[j]);
+        rr[j] = kResonatorGain * (0.3f * out[j] + 0.7f * aux[j]);
+        l[b + j] += rl[j];
+        r[b + j] += rr[j];
       }
+      res_idle.listen(rl, rr, kResonatorBlock);
     }
   }
   float last_note = 60;
@@ -498,6 +519,8 @@ struct Engine {
         physical_gate = ex == 0 ? 6 : 1600;                   // 16-sample blocks: strike 3 ms, bow/blow 0.8 s
       }
     }
+    if (physical_gate > 0) physical_idle.wake();
+    if (physical_idle.asleep()) return;
     const int kBlock32 = 16;
     float main32[32], aux32[32], silence[kBlock32]{};
     for (int b = 0; b < 32; b += kBlock32) {
@@ -511,23 +534,43 @@ struct Engine {
     }
     static const float kExciterGain[4] = {2.5f, 0.6f, 0.1f, 0.1f};   // measured: even levels out
     const float g = kExciterGain[ex];
-    physical_up.run(main32, aux32, 32, l, r, kChunk, [g](float& o, float x) { o += g * x; });
+    float pl[kChunk]{}, pr[kChunk]{};
+    physical_up.run(main32, aux32, 32, pl, pr, kChunk, [g](float& o, float x) { o += g * x; });
+    for (int i = 0; i < kChunk; ++i) { l[i] += pl[i]; r[i] += pr[i]; }
+    physical_idle.listen(pl, pr, kChunk);
   }
 
-  // WARP: the balls modulate the carrier; MIX crossfades both into the warped sound.
-  void render_warp(float* bl, float* br, float* rl, float* rr, float* dl, float* dr) {
-    if (p.warp_mix <= 0) return;
-    int kind = std::max(0, std::min(4, p.warp_carrier));
-    float* cl = kind == 1 ? dl : rl;
-    float* cr = kind == 1 ? dr : rr;
-    float carrier[kChunk], mod[kChunk], warped[kChunk];
-    for (int i = 0; i < kChunk; ++i) { carrier[i] = 0.5f * (cl[i] + cr[i]); mod[i] = 0.5f * (bl[i] + br[i]); }
-    warp.render(kind, carrier, mod, warped, kChunk, p.warp_algo, p.warp_timbre, p.warp_drive, p.warp_note);
-    float dry = 1.0f - p.warp_mix;
-    for (int i = 0; i < kChunk; ++i) {
-      bl[i] = dry * bl[i] + p.warp_mix * warped[i];
-      br[i] = dry * br[i] + p.warp_mix * warped[i];
-      if (kind <= 1) { cl[i] *= dry; cr[i] *= dry; }            // an internal carrier has no dry part
+  // FX: each slot hears its sources and returns its wet sound. Insert types (FILTER, WARP,
+  // CRUSH) duck the sources they take by MIX (duck[] per source), so MIX is their dry/wet.
+  // WARP's balls are its modulator, the other sources its carrier.
+  void render_fx(float* const* src_l, float* const* src_r, float* wet_l, float* wet_r, float* duck) {
+    float beat_s = 60.0f / std::max(1.0f, p.bpm);
+    float mod[kChunk];
+    for (int i = 0; i < kChunk; ++i) mod[i] = 0.5f * (src_l[kFxBalls][i] + src_r[kFxBalls][i]);
+    for (int k = 0; k < 3; ++k) {
+      // A new TYPE: the old one fades out first (~20 ms), then the slot is cleared and switches.
+      int want = std::max(0, std::min(kSlotTypes - 1, p.fx_type[k]));
+      if (want != fx_type_live[k] && fx_gain[k] <= 0.0f) { fx[k].reset(); fx_type_live[k] = want; }
+      int type = fx_type_live[k];
+      float target = type == kSlotOff || want != type ? 0.0f
+                     : std::max(0.0f, std::min(1.0f, p.fx_mix[k])) * bus[kBusFx];
+      fx_gain[k] = std::max(0.0f, fx_gain[k] + std::max(-0.05f, std::min(0.05f, target - fx_gain[k])));
+      if (type == kSlotOff) continue;
+      int mask = p.fx_in[k] & ((1 << kFxSources) - 1);
+      if (type == kSlotWarp) mask &= ~(1 << kFxBalls);         // the balls bend, they aren't bent
+      float in_l[kChunk]{}, in_r[kChunk]{}, out_l[kChunk], out_r[kChunk];
+      for (int b = 0; b < kFxSources; ++b)
+        if (mask & (1 << b))
+          for (int i = 0; i < kChunk; ++i) { in_l[i] += src_l[b][i]; in_r[i] += src_r[b][i]; }
+      fx[k].render(type, in_l, in_r, mod, mask != 0, out_l, out_r, kChunk,
+                   p.fx_p1[k], p.fx_p2[k], p.fx_p3[k], beat_s, p.fx_note);
+      float g = fx_gain[k];
+      for (int i = 0; i < kChunk; ++i) { wet_l[i] += g * out_l[i]; wet_r[i] += g * out_r[i]; }
+      if (slot_is_insert(type)) {
+        int ducked = type == kSlotWarp ? mask | (1 << kFxBalls) : mask;
+        for (int b = 0; b < kFxSources; ++b)
+          if (ducked & (1 << b)) duck[b] *= 1.0f - g;
+      }
     }
   }
 
@@ -643,7 +686,6 @@ struct Engine {
     advance_clock();
     apply_staging();
     fade_buses();
-    p.warp_mix *= bus[kBusWarp];
     apply_mods();
     p.grain_level *= bus[kBusGrains];
     float balls_l[kChunk]{}, balls_r[kChunk]{}, rings_l[kChunk]{}, rings_r[kChunk]{};
@@ -666,20 +708,16 @@ struct Engine {
     drums.render(drums_l, drums_r, kChunk, p.drum_play != 0, beats * p.drum_ratio, p.drum_x, p.drum_y,
                  p.drum_chaos, p.drum_density, p.drum_level, p.drum_tone, p.drum_decay, p.drum_note);
     scale(drums_l, drums_r, bus[kBusDrums]);
-    render_breaks(drums_l, drums_r);           // a drum part: WARP's DRUMS carrier and the grains hear it
-    render_warp(balls_l, balls_r, rings_l, rings_r, drums_l, drums_r);
+    float breaks_l[kChunk]{}, breaks_r[kChunk]{};
+    render_breaks(breaks_l, breaks_r);
     float src_l[kChunk], src_r[kChunk];
-    for (int i = 0; i < kChunk; ++i) {        // ALL feeds the grains the drums too
+    for (int i = 0; i < kChunk; ++i) {        // ALL feeds the grains the drums and the break too
       src_l[i] = (p.grain_source != 2 ? balls_l[i] : 0) + (p.grain_source != 1 ? rings_l[i] : 0)
-                 + (p.grain_source == 0 ? drums_l[i] : 0);
+                 + (p.grain_source == 0 ? drums_l[i] + breaks_l[i] : 0);
       src_r[i] = (p.grain_source != 2 ? balls_r[i] : 0) + (p.grain_source != 1 ? rings_r[i] : 0)
-                 + (p.grain_source == 0 ? drums_r[i] : 0);
+                 + (p.grain_source == 0 ? drums_r[i] + breaks_r[i] : 0);
     }
-    float mix_l[kChunk], mix_r[kChunk];
-    for (int i = 0; i < kChunk; ++i) {
-      mix_l[i] = balls_l[i] + rings_l[i] + drums_l[i];
-      mix_r[i] = balls_r[i] + rings_r[i] + drums_r[i];
-    }
+    float grains_l[kChunk]{}, grains_r[kChunk]{};
     if (p.grain_mode == kScatterMode) {
       float wet_l[kChunk]{}, wet_r[kChunk]{};
       if (p.grain_level > 0)
@@ -687,21 +725,33 @@ struct Engine {
                        p.grain_texture, p.grain_pitch, p.grain_spread, p.grain_feedback, p.grain_freeze != 0,
                        p.grain_wash);
       for (int i = 0; i < kChunk; ++i) {
-        mix_l[i] += p.grain_level * wet_limit(wet_l[i]); mix_r[i] += p.grain_level * wet_limit(wet_r[i]);
+        grains_l[i] = p.grain_level * wet_limit(wet_l[i]); grains_r[i] = p.grain_level * wet_limit(wet_r[i]);
       }
       float rate = std::fabs(p.grain_density) * 40.0f;           // visual sparks only
       if (p.grain_level > 0) { grain_clock += rate * kChunk / kRate; grains += long(grain_clock); grain_clock -= long(grain_clock); }
     } else {
-      render_clouds(src_l, src_r, mix_l, mix_r);
+      render_clouds(src_l, src_r, grains_l, grains_r);
+    }
+    float radio_l[kChunk]{}, radio_r[kChunk]{};
+    render_radio(radio_l, radio_r);
+    float* sl[kFxSources] = {balls_l, rings_l, grains_l, drums_l, breaks_l, radio_l};
+    float* sr[kFxSources] = {balls_r, rings_r, grains_r, drums_r, breaks_r, radio_r};
+    float fx_l[kChunk]{}, fx_r[kChunk]{};
+    float duck[kFxSources] = {1, 1, 1, 1, 1, 1};
+    render_fx(sl, sr, fx_l, fx_r, duck);
+    float mix_l[kChunk], mix_r[kChunk];
+    for (int i = 0; i < kChunk; ++i) {        // the radio joins after the master reverb (below)
+      mix_l[i] = fx_l[i];
+      mix_r[i] = fx_r[i];
+      for (int b = 0; b < kFxSources - 1; ++b) { mix_l[i] += duck[b] * sl[b][i]; mix_r[i] += duck[b] * sr[b][i]; }
     }
 
     clouds::FloatFrame frames[kChunk];
     for (int i = 0; i < kChunk; ++i) { frames[i].l = mix_l[i]; frames[i].r = mix_r[i]; }
     reverb.set_amount(0.6f * p.reverb);
     reverb.Process(frames, kChunk);
-    float radio_l[kChunk]{}, radio_r[kChunk]{};
-    render_radio(radio_l, radio_r);       // after the reverb: a finished track needs no more room
-    for (int i = 0; i < kChunk; ++i) { frames[i].l += radio_l[i]; frames[i].r += radio_r[i]; }
+    const float rd = duck[kFxSources - 1];  // after the reverb: a finished track needs no more room
+    for (int i = 0; i < kChunk; ++i) { frames[i].l += rd * radio_l[i]; frames[i].r += rd * radio_r[i]; }
     for (int i = 0; i < kChunk; ++i) {
       out[2 * i] = int16_t(32000.0f * std::tanh(p.volume * frames[i].l));
       out[2 * i + 1] = int16_t(32000.0f * std::tanh(p.volume * frames[i].r));
@@ -896,5 +946,8 @@ void tc_drum_levels(void* h, float x, float y, uint8_t* out) {
 long tc_grains(void* h) { return static_cast<Engine*>(h)->grains; }
 
 int tc_voices(void* h) { return int(static_cast<Engine*>(h)->samples.size()); }
+
+// sizeof(Params): Python checks its mirror (TcParams) against it at load.
+int tc_params_size() { return int(sizeof(Params)); }
 
 }  // extern "C"

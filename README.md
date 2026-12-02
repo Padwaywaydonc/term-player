@@ -163,18 +163,32 @@ Saturn rings:
   (`r` leaves it alone). `TONE`, `DECAY`, `VOL`. The kick follows
   the key. The top row shows the bar as sixteenths (`K` kick, `S` snare, `X`
   both, `H` hats; accents amber, the playing step lit).
-- **Warp** — the `WARP` page: the balls cross-modulate a `CARRIER` (the rings,
-  the drums, or an oscillator `SINE` `TRI` `SAW` on the chord's root). `ALGO`
-  sweeps crossfade, fold, analog and digital ring modulation, XOR, compare, and
-  at the top a vocoder (the balls "speak" through the rings); `TIMBRE` is each
-  algorithm's parameter, `DRIVE` the input saturation (it changes the
-  character; the level is matched to the dry sound), `MIX` 0% = off.
+- **FX** — the `FX` page: three effect slots, `A` `B` `C`, running side by
+  side. Each has a `TYPE`, `IN` (what it hears), `MIX` and three knobs named
+  after the type (`?` explains them):
+  - `IN`: digits `1`-`6` toggle the balls, rings, grains, drums, breaks and
+    radio on the slot under the cursor (`7` all / none), shown as `BRGDK♪`. Any
+    mix works: one slot can take the balls and the break, another just the rings.
+  - Space types add their sound to the dry mix: `REVERB` (`SIZE` `DAMP`
+    `DIFFUSE`), `DELAY` (ping-pong on the master clock: `TIME` from 1/16 to a bar,
+    with triplets and dotted values, `FEEDBACK`, `TONE`), `CHORUS` (`DEPTH`) and
+    `SHIMMER` (pitch-shifted echoes into a reverb: `PITCH` −12 to +24, `SIZE`,
+    `FEEDBACK` for an endless rising pad).
+  - Reshape types replace what they take, so their `MIX` is dry/wet:
+    `FILTER` (`CUTOFF` `RESO` `MODE` low-, band- or high-pass), `WARP` (the old
+    WARP page: the balls cross-modulate the slot's sources, or its own sine on
+    the chord root when it hears nothing else; `ALGO` sweeps crossfade, fold,
+    ring modulation, XOR, compare and the vocoder; `TIMBRE`; `DRIVE`) and `CRUSH`
+    (`BITS` `RATE` `DRIVE`).
+  - The banner shows each slot's type, its main setting and its sources. A
+    `TYPE` change fades the old effect out first. The master `REVERB` knob stays
+    the global room. Settings from the old WARP page move to slot A.
 - **Mods** — the `MODS` page: four slow modulation lanes from one function
   generator. `RATE`, `SHAPE`, `SLOPE` (rise vs fall), `SMOOTH`; `MODE` `PHASE`
   makes the lanes phase-shifted copies, `FREQ` runs them at related rates, `AMP`
   pans one shape across them, `SHIFT` sets how far apart they are. Aim each lane
   (`TO 1`…`TO 4`) at a sound setting — grain position/size/density/texture/level,
-  the synth, resonator or physical voice, ring timbre, pad, reverb, warp, drum
+  the synth, resonator or physical voice, ring timbre, pad, reverb, FX slot knobs and mixes, drum
   map, chaos, or the rings' `TILT` — with a `DEPTH` of ±100%. The top row shows
   the four lanes live. With `SYNC` on (default) `CYCLE` sets one movement in bars
   of the clock, locked to the bar; off, `RATE` runs it freely.
@@ -214,7 +228,7 @@ Saturn rings:
     `COMB` `REPEAT` (audio-rate loop) `SCRATCH` `SWEEP` (falling low-pass) `FUZZ`
     `LOSS` (worn tape) `TIGHT` (cut short) `PAN` (left-right swing). They only
     touch the break. `FILTER`, `GATE`, `PITCH` and `VOL` shape the rest.
-  - The break joins the drum bus: WARP's `DRUMS` carrier and the grains
+  - The break joins the drum bus: FX slots and the grains
     (`SOURCE` `ALL`) hear it.
 - **Radio** — the `RADIO` tab is `play`'s music player inside tombola's mix,
   with the same keys: `←` / `→` seek ∓10 s, `↑` / `↓` volume, `Space` pause,
@@ -230,7 +244,7 @@ Saturn rings:
 
 **Every tab has an on/off switch: `o`.** Off tabs are struck through in the tab
 row. BALLS off: the balls keep bouncing silently; RINGS off: no chord tones or
-pad; CHORDS off: the chord stays put; GRAINS, DRUMS, WARP, MODS, BREAKS, RADIO off: that
+pad; CHORDS off: the chord stays put; GRAINS, DRUMS, FX, MODS, BREAKS, RADIO off: that
 part goes quiet (with a short fade). So you can run just the radio, or just
 rings and drums. `Space` still switches everything off at once; `u` (undo) never
 changes the switches.
@@ -251,7 +265,7 @@ the `BARS` chord clock (`CLOCK` `BARS`: change every `BARS` bars); and MODS with
 reverb, synth voice, physical-modelling voice and random-sequence DSP from
 Emilie Gillet's open-source eurorack code (MIT — see `NOTICE`), plus the
 ring-chord voices and the mix. `SYNTH` and `PHYSICAL` ball voices, the
-synth-engine ring timbres, `SCATTER`, and the DRUMS, WARP, MODS, BREAKS and RADIO pages need it
+synth-engine ring timbres, `SCATTER`, and the DRUMS, FX, MODS, BREAKS and RADIO pages need it
 (the Python engine stands in with `BELL`, `MARIMBA` and `WARM`, and shows
 DRUMS / MODS as `48K ONLY`). If it isn't built, tombola falls back to
 its pure-Python engine (22.05 kHz mono, simplified resonator and grains); the
@@ -295,7 +309,7 @@ Settings are split over eight pages — `Tab` switches:
 | `CHORDS` | `KEY` `SCALE` `CHORD` `CLOCK` (`MOON` `TIME`) `VISUAL` `WINDOW` `CHANGE` `JITTER` `CHANCE` `LENGTH` `DEJA VU` `SPREAD` `BIAS` `OCTAVE` |
 | `GRAINS` | `KEY` `SCALE` `SOURCE` (`ALL` `BALLS` `RINGS`) `MODE` `FREEZE` `VISUAL` `WINDOW` `GRAIN` (level) `DENSITY` `SIZE` `POSITION` `PITCH` `SPREAD` `TEXTURE` `FEEDBACK` `WASH` `REVERB` |
 | `DRUMS` | `KEY` `SCALE` `VISUAL` `WINDOW` `MAP X` `MAP Y` `CHAOS` `KICK` `SNARE` `HATS` `TONE` `DECAY` `VOL` `BPM` `CLK` |
-| `WARP` | `KEY` `SCALE` `CARRIER` (`RINGS` `DRUMS` `SINE` `TRI` `SAW`) `VISUAL` `WINDOW` `ALGO` `TIMBRE` `DRIVE` `MIX` |
+| `FX` | `KEY` `SCALE` `A TYPE` `B TYPE` `C TYPE` (`OFF` `REVERB` `DELAY` `CHORUS` `SHIMMER` `FILTER` `WARP` `CRUSH`) `VISUAL` `WINDOW`; per slot `IN` `MIX` and three knobs named by its type |
 | `MODS` | `KEY` `SCALE` `MODE` (`PHASE` `FREQ` `AMP`) `SYNC` `VISUAL` `WINDOW` `CYCLE` (or `RATE` with `SYNC` off) `SHAPE` `SLOPE` `SMOOTH` `SHIFT` `TO 1`…`TO 4` with a `DEPTH` each, `BPM` `CLK` |
 | `BREAKS` | `VIEW` (`SLICER` `FX`) `MODE` (`SLICE` `REPITCH`) `SLICES` `CUT` (`EQUAL` `HITS`) `BARS` `ORIG` `ONLY` (`ALL` `KICKS` `SNARES`) `SEQ` (`OFF` `PLAY` `REC`) `VISUAL` `WINDOW` `JUMP` `FILL` `TUNNEL` `STEPS` `KICK` `FILTER` `GATE` `PITCH` `VOL` `BPM` `CLK`; with `VIEW` `FX`: `STUTTER` `REVERSE` `TAPESTOP` `CRUSH` `DELAY` `COMB` `REPEAT` `SCRATCH` `SWEEP` `FUZZ` `LOSS` `TIGHT` `PAN` `VOL` |
 | `RADIO` | `SOURCE` (`YOUTUBE` `SOUNDCLOUD` `SPOTIFY`) `VISUAL` `WINDOW` `VOL` |
@@ -308,7 +322,7 @@ In a full-size pane every setting of the page is a knob along the bottom.
 
 | Key            | Action                                    |
 |----------------|-------------------------------------------|
-| `Tab`          | switch page: BALLS / RINGS / CHORDS / GRAINS / DRUMS / WARP / MODS / BREAKS / RADIO |
+| `Tab`          | switch page: BALLS / RINGS / CHORDS / GRAINS / DRUMS / FX / MODS / BREAKS / RADIO |
 | BREAKS page    | `l` / `Enter` / `/` chooser, `<` `>` previous / next break, `p` pads, `g` random sequence, `Backspace` clear it, `e` slicer / FX knobs |
 | `o`            | this tab on / off                         |
 | RADIO page     | play's keys: `←→` seek, `↑↓` volume, `Space` pause, `n`/`p` next/prev, `l` list (type to search), `s` source |
@@ -317,7 +331,7 @@ In a full-size pane every setting of the page is a knob along the bottom.
 | `3` … `8`      | BALLS page: shape — triangle, square, pentagon … octagon |
 | `1` … `7`      | RINGS / CHORDS page: hold chord I … VII   |
 | `1` … `4`      | MODS page: jump to mover 1 … 4 (its `TO` setting) |
-| `1` … `5`      | WARP page: carrier RINGS / DRUMS / SINE / TRI / SAW |
+| `1` … `7`      | FX page: toggle what the slot under the cursor hears: balls / rings / grains / drums / breaks / radio, `7` all or none |
 | `?`            | help: a plain-words line about the selected setting (follows the cursor; `?` again hides it) |
 | `g`            | regenerate the RANDOM chord loop          |
 | `x`            | hold the current chord (no changes)       |
@@ -329,7 +343,7 @@ In a full-size pane every setting of the page is a knob along the bottom.
 | `w`            | live backdrop window behind Windows Terminal |
 | `f`            | freeze the grain buffer                   |
 | `Space`        | on / off (freezes everything, mutes the pad) |
-| `r`            | random: rolls only the page shown (BALLS also drops fresh balls); never VOL or shared settings (KEY, SCALE, CHORD, ring OCTAVE, REVERB, GRAIN, VISUAL, WINDOW), DRUMS `PLAY` or WARP `MIX` |
+| `r`            | random: rolls only the page shown (BALLS also drops fresh balls); never VOL or shared settings (KEY, SCALE, CHORD, ring OCTAVE, REVERB, GRAIN, VISUAL, WINDOW), DRUMS `PLAY`, or FX `IN` and `MIX` |
 | `u`            | undo the last `r` or preset load (remembers the last 20, across restarts) |
 | `P` then `1`-`9` | save a preset to that slot              |
 | `L` then `1`-`9` | load a preset (any other key cancels)   |

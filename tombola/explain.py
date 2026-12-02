@@ -19,7 +19,7 @@ HELP = {
     **{f"clk_{p}": "Tab clock: / slower, x faster than master, in step"
        for p in ("balls", "rings", "chords", "drums", "mods", "breaks")},
     **{f"on_{p}": "This tab on or off (o)" for p in ("balls", "rings", "chords", "grains", "drums",
-                                                     "warp", "mods", "breaks", "radio")},
+                                                     "fx", "mods", "breaks", "radio")},
     # BREAKS (/ finds a break, < > steps through the ones loaded before)
     "bmode": "SLICE keeps pitch at any tempo, REPITCH speeds the break up",
     "bslices": "How many slices the loop is cut into",
@@ -136,12 +136,13 @@ HELP = {
     "dtone": "Drum tone: darker ... brighter",
     "ddecay": "Short tight drums ... long boomy drums",
     "dvol": "Volume of the drums",
-    # WARP
-    "wcar": "The sound the balls bend (keys 1-5 pick it)",
-    "walgo": "Effect type: blend, fold, ring mod ... robot voice at top",
-    "wtimb": "Main control of the chosen effect type",
-    "wdrive": "Grit: cleaner (low) ... dirtier (high)",
-    "wmix": "How much warped sound: 0 = off",
+    # FX (three slots; the knobs' help follows the slot's TYPE, see fxpage.KNOB_HELP)
+    **{f"f{x}type": "The effect: REVERB DELAY CHORUS SHIMMER add, FILTER WARP CRUSH reshape"
+       for x in "abc"},
+    **{f"f{x}in": "It hears: 1 balls 2 rings 3 grains 4 drums 5 breaks 6 radio 7 all"
+       for x in "abc"},
+    **{f"f{x}mix": "How much: FILTER WARP CRUSH replace their sound at 100" for x in "abc"},
+    **{f"f{x}p{k}": "Its job follows the slot's TYPE" for x in "abc" for k in (1, 2, 3)},
     # MODS
     "mmode": "How the four movers relate to each other",
     "mrate": "How fast the movers move (cycles per second)",
@@ -193,8 +194,10 @@ VALUES = {
     "gmode": {"GRANULAR": "tiny overlapping snippets", "STRETCH": "slowed-down / stretched",
               "DELAY": "looping echo", "SPECTRAL": "smeared, blurry tones",
               "SCATTER": "newer grain engine, livelier"},
-    "wcar": {"RINGS": "the ring chord", "DRUMS": "the drums", "SINE": "a pure tone on the chord root",
-             "TRI": "a soft tone on the chord root", "SAW": "a buzzy tone on the chord root"},
+    **{f"f{x}type": {"OFF": "slot off", "REVERB": "a room of its own", "DELAY": "echoes on the clock",
+                     "CHORUS": "wide, shimmering copies", "SHIMMER": "echoes that climb in pitch",
+                     "FILTER": "cut lows or highs, with a peak", "WARP": "the balls bend the sound",
+                     "CRUSH": "lo-fi bits and aliasing"} for x in "abc"},
     "mmode": {"PHASE": "same wave, each a bit later", "FREQ": "each at a different speed",
               "AMP": "one wave handed from mover to mover"},
     "visual": {"PIXEL": "sharp blocks", "BEHIND": "dim picture behind the text",
@@ -204,7 +207,7 @@ VALUES = {
 
 def explain(param):
     """(long, short) help lines for a setting at its current value; short fits narrow panes."""
-    text = f"{param.label}: {HELP.get(param.key, param.label.title())}"
+    text = f"{param.label}: {getattr(param, 'help', None) or HELP.get(param.key, param.label.title())}"
     extra = VALUES.get(param.key, {}).get(param.value)
     if not extra:
         return text, text

@@ -17,7 +17,7 @@ from music import KEYS, SHAPES, pad_note
 from marbles import ChordSequencer, LoopSequencer
 import native
 from params import (CONFIG, DEGREES, HISTORY_MAX, PAGES, PROGRESSIONS, RANDOM, RANDOM_RANGES, SHARED, random_keys,  # noqa: F401
-                    MOD_TARGETS, PHYSICAL, RESONATOR, RESONATOR_MODELS, SYNTH, WARP_ALGOS,
+                    MOD_TARGETS, PHYSICAL, RESONATOR, RESONATOR_MODELS, SYNTH,
                     apply_snapshot, load_break, load_break_seq, load_history, valid_seq, load_params, load_radio, load_seed, make_params, page_params, save_params,
                     snapshot)
 from physics import BALL_SIZES, World
@@ -27,7 +27,8 @@ import breakpage
 from backdrop import FPS as BACKDROP_FPS, Backdrop, scene_commands
 from resonator import STRENGTHS, RenderPool, strength_step
 from rings import TAU, Rings
-from native import ENGINES, EXCITERS, MOD_MODES, WARP_CARRIERS
+from native import ENGINES, EXCITERS, MOD_MODES
+import fxpage
 from synth import RING_TIMBRES, Mixer
 import ui
 from explain import explain
@@ -53,6 +54,7 @@ def make_mixer():
             return native.NativeMixer(lib)
     return Mixer()
 FRAME_DT = 1 / 30
+QUIET_FRAME_DT = 1 / 15                  # the scene is drawn elsewhere: the pane only shows knobs and meters
 PAD_LOWEST = 40                  # E2 (~82 Hz): the pad's bass never goes below this
 PREWARM_KEYS = {"key", "scale", "instr", "attack", "release", "octave", "shape", "arp",
                 "rmodel", "rstruct", "rbright", "rdamp", "rpos"}
@@ -110,6 +112,7 @@ class Engine(breakpage.BreaksMixin):
         return self.params[key].value
 
     def apply(self):
+        fxpage.relabel(self.params)              # FX knobs are named by their slot's TYPE
         w, r = self.world, self.rings
         w.sides = SHAPES[self.v("shape")]
         w.gravity = self.v("grav") / 100 * 4.0
@@ -157,15 +160,14 @@ class Engine(breakpage.BreaksMixin):
             q.set_length(self.v("length"))
 
     def apply_native_extras(self):
-        """DRUMS, WARP and MODS: native only (the Python engine has none of them)."""
+        """DRUMS, FX and MODS: native only (the Python engine has none of them)."""
         pc = lambda key: self.v(key) / 100
         m = self.mixer
         m.drums.update(play=int(self.tab_on("DRUMS")),
                        x=pc("dx"), y=pc("dy"), chaos=pc("dchaos"),
                        density=(pc("dkick"), pc("dsnare"), pc("dhats")), level=pc("dvol") * 1.2,
                        tone=pc("dtone"), decay=pc("ddecay"), note=float(DRUM_ROOT + KEYS.index(self.v("key"))))
-        m.warp.update(carrier=WARP_CARRIERS.index(self.v("wcar")), algo=pc("walgo"), timbre=pc("wtimb"),
-                      drive=0.6 + 0.4 * pc("wdrive"), mix=pc("wmix"))     # below 0.6 the vocoder goes silent
+        m.fx = fxpage.native_settings(self.params, m.fx["note"])
         mods_on = self.tab_on("MODS")
         m.mods.update(mode=MOD_MODES.index(self.v("mmode")), rate=float(self.v("mrate")),
                       shape=pc("mshape"), slope=pc("mslope"), smooth=pc("msmooth"), shift=pc("mshift"),
@@ -177,7 +179,7 @@ class Engine(breakpage.BreaksMixin):
                        mod_cycle=(BEATS_PER_BAR * eval_bars(self.v("mbars")) if self.v("msync") == "ON" else 0.0))
         m.buses.update({bus: float(self.tab_on(page)) for bus, page in
                         (("balls", "BALLS"), ("rings", "RINGS"), ("grains", "GRAINS"), ("drums", "DRUMS"),
-                         ("warp", "WARP"), ("radio", "RADIO"))})
+                         ("fx", "FX"), ("radio", "RADIO"))})
         m.radio_level = pc("radvol")
         self.apply_breaks()
 
@@ -409,7 +411,7 @@ class Engine(breakpage.BreaksMixin):
             swing = sum(depth * lanes[k] for k, depth in self.tilt_lanes)
             self.rings.tilt = math.radians(max(0.0, self.v("tilt") + TILT_SWING * swing))
         if self.native:
-            self.mixer.warp["note"] = float(self.chord(self.chord_step)[1])   # the oscillator plays the root
+            self.mixer.fx["note"] = float(self.chord(self.chord_step)[1])   # FX WARP's oscillator plays the root
         before = self.outer_moons()
         if self.v("rsync") == "ON":
             r = self.ratio("RINGS")
@@ -524,8 +526,7 @@ KEYMAP = {b"\x1b[C": "right", b"\x1b[D": "left", b"\x1b[A": "up", b"\x1b[B": "do
 # Digit keys mean different things per page: shape (sides 3-8) or chord degree (I-VII).
 DIGITS = {"BALLS": ("shape", lambda n: n - 3 if 3 <= n <= 8 else None),
           "RINGS": ("chord", lambda n: n - 1 if 1 <= n <= 7 else None),
-          "CHORDS": ("chord", lambda n: n - 1 if 1 <= n <= 7 else None),
-          "WARP": ("wcar", lambda n: n - 1 if 1 <= n <= len(WARP_CARRIERS) else None)}
+          "CHORDS": ("chord", lambda n: n - 1 if 1 <= n <= 7 else None)}
 # ... or jump the cursor: 1-4 on MODS selects that mover's TO setting.
 FOCUS_DIGITS = {"MODS": lambda n: f"mto{n}" if 1 <= n <= MOD_LANES else None}
 
@@ -594,6 +595,11 @@ def handle_key(k, engine, menu):
         return False
     if menu.pending:
         preset_key(k, engine, menu)
+        return True
+    if isinstance(k, tuple) and k[0] == "digit" and menu.page == "FX":    # 1-6 / 7: the slot's sources
+        changed = fxpage.toggle(engine.params, fxpage.slot_of(menu.selected().key) or "a", k[1])
+        if changed:
+            engine.apply()
         return True
     if isinstance(k, tuple) and k[0] == "digit" and menu.page in FOCUS_DIGITS:
         key = FOCUS_DIGITS[menu.page](k[1])
@@ -798,6 +804,8 @@ def run(output_factory, config=CONFIG):
     menu = Menu(params)
     fx = ui.Effects()
     window = Backdrop()
+    screen = ui.Screen()
+    frame_dt = FRAME_DT
 
     fd = sys.stdin.fileno()
     saved_tty = termios.tcgetattr(fd)
@@ -811,13 +819,15 @@ def run(output_factory, config=CONFIG):
     try:
         tty.setcbreak(fd)
         out.write("\x1b[?1049h\x1b[?25l\x1b[2J")
-        last = time.monotonic()
+        last = last_frame = last_tick = time.monotonic()
         acc = 0.0
         while True:
             now = time.monotonic()
+            keyed = bool(select.select([fd], [], [], max(0.0, FRAME_DT - (now - last_tick)))[0])
+            now = last_tick = time.monotonic()   # physics wakes at FRAME_DT: ball hits stay on time
             acc = min(acc + now - last, 0.25)
             last = now
-            if select.select([fd], [], [], 0)[0]:
+            if keyed:
                 data = os.read(fd, 64)
                 if menu.page == "RADIO":
                     if not handle_radio_input(data, engine, menu):
@@ -834,12 +844,16 @@ def run(output_factory, config=CONFIG):
                     engine.step(PHYS_DT)
                 acc -= PHYS_DT
             engine.sync_breaks()                 # a break finished loading: hand it to the core
-            cols, rows = shutil.get_terminal_size()
             fx.update(engine.mixer, now)
             sync_window(window, engine, fx, now)
-            out.write(ui.render(ui_state(engine, menu, output, fx, window), cols, rows))
+            if not keyed and now - last_frame < frame_dt - 0.002:
+                continue                         # quiet: the pane redraws at QUIET_FRAME_DT
+            cols, rows = shutil.get_terminal_size()
+            state = ui_state(engine, menu, output, fx, window)
+            frame_dt = QUIET_FRAME_DT if ui.scene_elsewhere(state) else FRAME_DT
+            out.write(screen.update(ui.render(state, cols, rows), (cols, rows)))
             out.flush()
-            time.sleep(max(0.0, FRAME_DT - (time.monotonic() - now)))
+            last_frame = now
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved_tty)
         out.write("\x1b[0m\x1b[?25h\x1b[?1049l")
@@ -897,14 +911,6 @@ def drum_row(engine):
     return ("PLAY" if engine.tab_on("DRUMS") else "STOP"), cells, True
 
 
-def warp_row(engine):
-    """(title, cells) for WARP: the algorithm ALGO sits on."""
-    a = engine.v("walgo") / 100
-    at = len(WARP_ALGOS) - 1 if a >= 0.725 else min(len(WARP_ALGOS) - 2, round(a * 8))
-    title = "WARP" if engine.v("wmix") else "OFF"
-    return title, [(name, i == at, False) for i, name in enumerate(WARP_ALGOS)]
-
-
 BARS = " ▁▂▃▄▅▆▇█"
 
 
@@ -930,7 +936,7 @@ def radio_view(engine, menu):
             "sel": lst["sel"] if lst else None, "sbuf": lst["sbuf"] if lst else None}
 
 
-BANNERS = {"CHORDS": chord_row, "DRUMS": drum_row, "WARP": warp_row, "MODS": mods_row, "BREAKS": breakpage.banner}
+BANNERS = {"CHORDS": chord_row, "DRUMS": drum_row, "FX": fxpage.banner, "MODS": mods_row, "BREAKS": breakpage.banner}
 
 
 def ui_state(engine, menu, output=None, fx=None, window=None):

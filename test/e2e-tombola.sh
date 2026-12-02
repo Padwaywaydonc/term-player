@@ -79,7 +79,7 @@ for label in CLOCK CHANGE JITTER CHANCE LENGTH "DEJA VU" SPREAD BIAS CHORD; do
     grep -q "$label" <<<"$SCREEN4" || fail "CHORDS page is missing label $label"
 done
 
-# Tab past GRAINS to the three newer pages: DRUMS (pattern bar), WARP, MODS.
+# Tab past GRAINS to the three newer pages: DRUMS (pattern bar), FX, MODS.
 check_page() {   # $1 page name, rest: labels it must show
     local page=$1 screen; shift
     tmux send-keys -t "$SESS" Tab
@@ -91,7 +91,7 @@ check_page() {   # $1 page name, rest: labels it must show
 }
 check_page GRAINS DENSITY TEXTURE
 check_page DRUMS BPM "MAP X" KICK SNARE HATS STOP
-check_page WARP CARRIER ALGO MIX XFADE VOCODER
+check_page FX "A TYPE" "B IN" "C MIX"
 check_page MODS CYCLE SHAPE SHIFT "TO 1" DEPTH SYNC
 
 # ? explains the selected setting; 3 jumps to mover 3.

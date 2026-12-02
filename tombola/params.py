@@ -13,7 +13,7 @@ BREAK_CUTS = ("EQUAL", "HITS")
 BREAK_ONLY = ("ALL", "KICKS", "SNARES")
 BREAK_SEQ = ("OFF", "PLAY", "REC")
 SEQ_MAX = 64                     # BREAKS sequence steps kept (native.BREAK_SEQ_MAX)
-from native import ENGINES, EXCITERS, GRAIN_MODES, MOD_MODES, WARP_CARRIERS
+from native import ENGINES, EXCITERS, FX_TYPES, GRAIN_MODES, MOD_MODES
 from synth import INSTRUMENTS, RING_TIMBRES, Mixer
 from ui import VISUALS
 
@@ -36,9 +36,10 @@ BALL_INSTRUMENTS = INSTRUMENTS + (RESONATOR, SYNTH, PHYSICAL)
 RING_TONES = tuple(RING_TIMBRES) + ENGINES                   # built-in timbres, then the synth engines
 RESONATOR_MODELS = ("MODAL", "SYMPATH", "STRING", "FM", "SYMP-Q", "STR+REV")
 # Values renamed since earlier versions: saved settings and undo history are migrated on load.
-RENAMED = {"instr": {"RINGS": RESONATOR}, "chord": {"MARBLES": RANDOM}}
+RENAMED = {"instr": {"RINGS": RESONATOR}, "chord": {"MARBLES": RANDOM},
+           **{f"mto{k}": {"WARP ALGO": "FX A P1", "WARP TIMB": "FX A P2"} for k in range(1, 5)}}
 # Settings renamed since earlier versions (old key -> new key), migrated the same way.
-RENAMED_KEYS = {"dplay": "on_drums", "dbpm": "bpm"}
+RENAMED_KEYS = {"dplay": "on_drums", "dbpm": "bpm", "on_warp": "on_fx"}
 TIMED = ("BALLS", "RINGS", "CHORDS", "DRUMS", "MODS", "BREAKS")       # tabs that follow the master clock
 SYNC_PAGE_SWAPS = {"RINGS": ("rsync", "speed", "rbars"), "MODS": ("msync", "mrate", "mbars")}
 # With INSTR on RESONATOR the BALLS page swaps ATTACK/RELEASE for the resonator's controls.
@@ -46,8 +47,33 @@ SYNC_PAGE_SWAPS = {"RINGS": ("rsync", "speed", "rbars"), "MODS": ("msync", "mrat
 MOD_TARGETS = ("OFF", "GRAIN POS", "GRAIN SIZE", "DENSITY", "TEXTURE", "GRAIN LVL",
                "SYN TIMBRE", "SYN HARM", "SYN MORPH", "RES BRIGHT", "RES STRUCT", "RES POS",
                "PHY GEOM", "PHY BRIGHT", "RING TIMB", "RING MORPH", "PAD", "REVERB",
-               "WARP ALGO", "WARP TIMB", "DRUM X", "DRUM Y", "CHAOS", "TILT")
-# WARP's ALGO knob sweeps through these (the last stretch is the vocoder).
+               "FX A P1", "FX A P2", "DRUM X", "DRUM Y", "CHAOS", "TILT",
+               "FX A MIX", "FX B P1", "FX B MIX", "FX C P1", "FX C MIX")
+# FX tab: three parallel effect slots (see native/fx.h). Each has a TYPE, IN (its sources, one
+# letter each: digits 1-6 toggle them, 7 all / none), MIX and three knobs named by the TYPE.
+FX_SLOTS = "abc"
+FX_LETTERS = "BRGDK♪"                    # balls, rings, grains, drums, breaks, radio (FX_SOURCES order)
+FX_IN = tuple("".join(c if m >> b & 1 else "·" for b, c in enumerate(FX_LETTERS)) for m in range(64))
+FX_KNOBS = {"OFF": ("—", "—", "—"), "REVERB": ("SIZE", "DAMP", "DIFFUSE"), "DELAY": ("TIME", "FEEDBACK", "TONE"),
+            "CHORUS": ("DEPTH", "—", "—"), "SHIMMER": ("PITCH", "SIZE", "FEEDBACK"),
+            "FILTER": ("CUTOFF", "RESO", "MODE"), "WARP": ("ALGO", "TIMBRE", "DRIVE"),
+            "CRUSH": ("BITS", "RATE", "DRIVE")}
+FX_DIVISIONS = ("1/16", "1/8T", "1/8", "1/8.", "1/4T", "1/4", "1/4.", "1/2", "1 BAR")   # DELAY TIME (native/fx.h)
+FX_INTERVALS = ("-12", "+5", "+7", "+12", "+19", "+24")                              # SHIMMER PITCH
+FX_FILTERS = ("LOW-PASS", "BAND-PASS", "HIGH-PASS")                                   # FILTER MODE
+FX_DEFAULT_IN = {"a": 1, "b": 2, "c": 8 | 16}                                         # balls / rings / drums + break
+
+
+def fx_pick(percent, options):
+    """The option a 0-100 knob sits on (as the core picks it)."""
+    return options[min(len(options) - 1, int(percent / 100 * len(options)))]
+
+
+def fx_keys(slot):
+    return tuple(f"f{slot}{k}" for k in ("in", "mix", "p1", "p2", "p3"))
+
+
+# The old WARP tab's ALGO knob swept through these (the last stretch is the vocoder); FX WARP keeps them.
 WARP_ALGOS = ("XFADE", "FOLD", "RING-A", "RING-D", "XOR", "COMPARE", "VOCODER")
 RESONATOR_PAGE = (("key", "scale", "instr", "rmodel", "arp", "quant", "shape", "visual", "window"),
                   ("balls", "grav", "rot", "bounce", "octave", "rstruct", "rbright", "rdamp", "rpos", "rpoly",
@@ -74,8 +100,8 @@ PAGES = {
                ("grain", "density", "size", "position", "pitch", "spread", "texture", "feedback", "gwash", "reverb")),
     "DRUMS": (("key", "scale", "visual", "window"),
               ("dx", "dy", "dchaos", "dkick", "dsnare", "dhats", "dtone", "ddecay", "dvol", "bpm", "clk_drums")),
-    "WARP": (("key", "scale", "wcar", "visual", "window"),
-             ("walgo", "wtimb", "wdrive", "wmix")),
+    "FX": (("key", "scale", "fatype", "fbtype", "fctype", "visual", "window"),
+           fx_keys("a") + fx_keys("b") + fx_keys("c")),
     "MODS": (("key", "scale", "mmode", "msync", "visual", "window"),
              ("mrate", "mshape", "mslope", "msmooth", "mshift", "mto1", "mdep1", "mto2", "mdep2",
               "mto3", "mdep3", "mto4", "mdep4", "bpm", "clk_mods")),
@@ -104,7 +130,8 @@ RANDOM_RANGES = {
     "texture": (20, 100), "feedback": (0, 40), "gwash": (0, 70), "source": None, "roct": (0, 2), "arp": None,
     "dx": None, "dy": (0, 70), "dchaos": (0, 40), "dkick": (30, 80), "dsnare": (20, 70),
     "dhats": (20, 80), "dtone": (20, 80), "ddecay": (20, 80),
-    "wcar": None, "walgo": None, "wtimb": None, "wdrive": None,
+    **{f"f{s}type": None for s in "abc"}, **{f"f{s}p{k}": (0, 100) for s in "abc" for k in (1, 2, 3)},
+    # FX IN and MIX are left out: r never re-patches or mutes a slot
     "mmode": None, "mrate": (0.05, 2), "mshape": None, "mslope": None, "msmooth": None, "mshift": None,
     "mto1": None, "mto2": None, "mto3": None, "mto4": None, "mdep1": (-60, 60), "mdep2": (-60, 60),
     "mdep3": (-60, 60), "mdep4": (-60, 60),
@@ -254,7 +281,7 @@ def make_params():
         _p("mbars", "CYCLE", ("1/4", "1/2", "1", "2", "4", "8", "16"), "4", "{} BAR"),
         # Each tab's on/off (o); not on any page, kept out of r and u
         *(_p(f"on_{page.lower()}", "ON", ("OFF", "ON"), "OFF" if page in ("DRUMS", "BREAKS", "RADIO") else "ON")
-          for page in ("BALLS", "RINGS", "CHORDS", "GRAINS", "DRUMS", "WARP", "MODS", "BREAKS", "RADIO")),
+          for page in ("BALLS", "RINGS", "CHORDS", "GRAINS", "DRUMS", "FX", "MODS", "BREAKS", "RADIO")),
         # BREAKS page: a sliced drum break (see breaks.py and native/breaks.h)
         _p("bmode", "MODE", BREAK_MODES, "SLICE"),                # slices keep pitch / the break is sped up
         _p("bview", "VIEW", ("SLICER", "FX"), "SLICER"),         # which knobs BREAKS shows (e)
@@ -299,12 +326,12 @@ def make_params():
         _p("dtone", "TONE", range(0, 101, 5), 50, "{}%"),
         _p("ddecay", "DECAY", range(0, 101, 5), 50, "{}%"),
         _p("dvol", "VOL", range(0, 101, 5), 60, "{}%"),
-        # WARP page: the balls cross-modulate a carrier
-        _p("wcar", "CARRIER", WARP_CARRIERS, "RINGS"),           # rings, drums, or an oscillator at the chord root
-        _p("walgo", "ALGO", range(0, 96, 5), 25, "{}%"),         # see WARP_ALGOS; the top is the vocoder
-        _p("wtimb", "TIMBRE", range(0, 101, 5), 50, "{}%"),
-        _p("wdrive", "DRIVE", range(0, 101, 5), 50, "{}%"),      # input saturation (character, not level)
-        _p("wmix", "MIX", range(0, 101, 5), 0, "{}%"),           # 0 = off
+        # FX page: three effect slots; the knobs' labels follow the slot's TYPE (Engine.apply)
+        *(p for s in FX_SLOTS for p in (
+            _p(f"f{s}type", f"{s.upper()} TYPE", FX_TYPES, "OFF"),
+            _p(f"f{s}in", f"{s.upper()} IN", FX_IN, FX_IN[FX_DEFAULT_IN[s]]),
+            _p(f"f{s}mix", f"{s.upper()} MIX", range(0, 101, 5), 50, "{}%"),
+            *(_p(f"f{s}p{k}", f"{s.upper()} —", range(0, 101, 5), 50, "{}%") for k in (1, 2, 3)))),
         # MODS page: four slow modulation lanes
         _p("mmode", "MODE", MOD_MODES, "PHASE"),                 # lanes phase-shifted / at other rates / panned
         _p("mrate", "RATE", (0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5, 8), 0.2, "{} HZ"),
@@ -340,8 +367,23 @@ def snapshot(params):
     return {p.key: p.value for p in params}
 
 
+def migrate_warp(snap):
+    """Settings from before the FX tab: a WARP that was on becomes slot A on WARP, same sound
+    (its carrier becomes A's IN; the TRI and SAW oscillators become the slot's own sine)."""
+    if "wmix" not in snap or "fatype" in snap:
+        return snap
+    old = {k: snap[k] for k in ("wcar", "walgo", "wtimb", "wdrive", "wmix") if k in snap}
+    snap = {k: v for k, v in snap.items() if k not in old}
+    if not isinstance(old.get("wmix"), int) or old["wmix"] <= 0:
+        return snap
+    carrier = {"RINGS": 2, "DRUMS": 8 | 16}.get(old.get("wcar"), 0)     # old DRUMS carried the break too
+    return {**snap, "fatype": "WARP", "fain": FX_IN[carrier], "famix": old["wmix"],
+            **{f"fap{k}": old[w] for k, w in ((1, "walgo"), (2, "wtimb"), (3, "wdrive")) if w in old}}
+
+
 def apply_snapshot(params, snap):
     """Set params from a saved dict, skipping anything unknown or out of range."""
+    snap = migrate_warp(snap)
     snap = {RENAMED_KEYS.get(k, k): v for k, v in snap.items()
             if not (k in RENAMED_KEYS and RENAMED_KEYS[k] in snap)}      # a saved new key wins over its old name
     snap = {k: RENAMED.get(k, {}).get(v, v) if isinstance(v, str) else v for k, v in snap.items()}

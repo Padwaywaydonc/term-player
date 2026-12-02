@@ -679,16 +679,22 @@ while true; do
     while IFS= read -rsn1 -t 0 _ 2>/dev/null; do :; done
     stty -echo -icanon min 0 time 0 2>/dev/null
     tput civis 2>/dev/null
-    START=$(date +%s); PAUSED=0; PAUSE_AT=0
+    START=${EPOCHSECONDS:-$(date +%s)}; PAUSED=0; PAUSE_AT=0
     ACTION="next"
+    # The bar only changes once a second: no forks per tick, redraw only on change.
+    cols=$(tput cols 2>/dev/null || echo 80); SHOWN=""
+    trap 'cols=$(tput cols 2>/dev/null || echo 80)' WINCH
 
     while kill -0 $MPV_PID 2>/dev/null; do
-        NOW=$(date +%s)
+        NOW=${EPOCHSECONDS:-$(date +%s)}
         [ $PAUSED -eq 0 ] && ELAPSED=$((NOW - START)) || ELAPSED=$PAUSE_AT
 
-        cols=$(tput cols 2>/dev/null || echo 80)
-        bw=$(( cols - 40 )); [ $bw -lt 8 ] && bw=8; [ $bw -gt 40 ] && bw=40
-        if [ $DUR_SECS -gt 0 ]; then
+        STATE="$ELAPSED $cols $PAUSED $VOLUME"
+        if [ "$STATE" = "$SHOWN" ]; then
+            :
+        elif [ $DUR_SECS -gt 0 ]; then
+            SHOWN=$STATE
+            bw=$(( cols - 40 )); [ $bw -lt 8 ] && bw=8; [ $bw -gt 40 ] && bw=40
             PCT=$(( ELAPSED * 100 / DUR_SECS )); [ $PCT -gt 100 ] && PCT=100
             fill=$(( PCT * bw / 100 ))
             BAR=""; for ((i=0; i<bw; i++)); do ((i<fill)) && BAR+="█" || BAR+="░"; done
@@ -696,6 +702,7 @@ while true; do
             printf "\r  ${PIND}\033[33m%02d:%02d\033[0m/%s \033[36m[%s]\033[0m %3d%% \033[35m♪%3d%%\033[0m" \
                 $((ELAPSED/60)) $((ELAPSED%60)) "$DUR_STR" "$BAR" "$PCT" "$VOLUME"
         else
+            SHOWN=$STATE
             printf "\r  \033[33m%02d:%02d\033[0m playing... \033[35m♪%3d%%\033[0m" \
                 $((ELAPSED/60)) $((ELAPSED%60)) "$VOLUME"
         fi
@@ -708,7 +715,7 @@ while true; do
             l|L)
                 stty "$STTY_ORIG" 2>/dev/null; tput cnorm 2>/dev/null
                 if show_list; then ACTION="play"; break; fi
-                show_player_display
+                show_player_display; SHOWN=""
                 while IFS= read -rsn1 -t 0 _ 2>/dev/null; do :; done
                 stty -echo -icanon min 0 time 0 2>/dev/null
                 tput civis 2>/dev/null ;;
@@ -720,7 +727,7 @@ while true; do
                     do_search "$QUERY"
                     if [ ${#SEARCH_IDS[@]} -gt 0 ]; then CURR_IDX=0; ACTION="play"; break; fi
                 fi
-                show_player_display
+                show_player_display; SHOWN=""
                 while IFS= read -rsn1 -t 0 _ 2>/dev/null; do :; done
                 stty -echo -icanon min 0 time 0 2>/dev/null
                 tput civis 2>/dev/null ;;
@@ -751,6 +758,7 @@ while true; do
         esac
     done
 
+    trap - WINCH
     stty "$STTY_ORIG" 2>/dev/null; tput cnorm 2>/dev/null
     exec 5>&-
     kill "$BRIDGE_PID" 2>/dev/null; BRIDGE_PID=""
