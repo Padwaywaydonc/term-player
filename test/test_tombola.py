@@ -23,6 +23,7 @@ import native  # noqa: E402
 from marbles import STABLE, ChordSequencer  # noqa: E402
 import resonator  # noqa: E402
 import ui  # noqa: E402
+import breaks as breaks_mod  # noqa: E402
 from music import SCALES, pad_note  # noqa: E402
 from physics import World  # noqa: E402
 from rings import TAU, Rings  # noqa: E402
@@ -820,8 +821,9 @@ class NativeCoreTest(unittest.TestCase):
         m.clock.update(bpm=bpm)
         slice_frames = 6000                          # a 16th at 120 BPM
         pcm = array("h", [400 * (k + 1) for k in range(16) for _ in range(slice_frames) for _ in (0, 1)])
-        m.break_load(pcm.tobytes())
-        m.breaks.update({"on": 1.0, "level": 1.0, "beats": 4.0, "slices": 16, "jump": 0.0, "stutter": 0.0, **breaks})
+        m.break_load(pcm.tobytes(), [(k * slice_frames, 1 if k % 4 == 0 else 2 if k % 4 == 2 else 0)
+                                     for k in range(16)])
+        m.breaks.update({"on": 1.0, "level": 1.0, "beats": 4.0, "slices": 16, "jump": 0.0, **breaks})
         return m
 
     def test_breaks_play_slices_in_order_on_the_master_clock(self):
@@ -847,7 +849,7 @@ class NativeCoreTest(unittest.TestCase):
     def test_engine_hands_a_loaded_break_to_the_core(self):
         e = app.Engine(app.make_params(), mixer=native.NativeMixer(LIB))
         loads = []
-        e.mixer.break_load = loads.append
+        e.mixer.break_load = lambda pcm, table: loads.append(pcm)
         loader = e.breaks
         loader.pcm, loader.info, loader.status, loader.name, loader.version = b"\0" * 4 * 96000, (0, 120.0, 1), "READY", "x", 1
         e.params["on_breaks"].index = 1
@@ -861,7 +863,90 @@ class NativeCoreTest(unittest.TestCase):
         self.assertEqual(e.mixer.breaks["beats"], 8.0)
         e.apply()
         self.assertEqual(len(loads), 2)                         # nothing changed: nothing reloaded
-        self.assertIn("120BPM", app.breaks_row(e)[0])
+        self.assertIn("120BPM", app.breakpage.banner(e)[0])
+
+    def test_break_pads_start_now_and_the_break_carries_on_from_there(self):
+        m = self.break_mixer()
+        self.run_for(m, 0.05)                         # step 0 (slice 0) is playing
+        m.break_pad(9)
+        left = self.run_for(m, 0.05)[0]
+        self.assertAlmostEqual(left[960], left[2000], delta=40)          # within a block: pad 9's level
+        level9 = left[2000]
+        m2 = self.break_mixer()
+        ref = self.run_for(m2, 2.0)[0]
+        self.assertAlmostEqual(level9, ref[9 * 6000 + 1500], delta=60)
+        after = self.run_for(m, 0.2)[0]                                   # t = 0.1 s on
+        self.assertAlmostEqual(after[4800], ref[10 * 6000 + 3600], delta=60)    # the next step: slice 10
+
+    def test_break_sequence_plays_back_and_records_pads(self):
+        m = self.break_mixer(seq_mode=1, seq_len=4)
+        m.break_seq([5, 3, 5, 0])
+        left = self.run_for(m, 0.6)[0]
+        ref = self.run_for(self.break_mixer(), 1.2)[0]
+        levels = [left[k * 6000 + 1500] for k in range(4)]
+        expect = [ref[s * 6000 + 1500] for s in (5, 3, 5, 0)]
+        for a, b in zip(levels, expect):
+            self.assertAlmostEqual(a, b, delta=60)
+        rec = self.break_mixer(seq_mode=2, seq_len=4)
+        rec.break_seq([-1] * 64)
+        self.run_for(rec, 0.01)
+        rec.break_pad(7, record=True)
+        self.run_for(rec, 0.02)
+        self.assertEqual(rec.break_seq()[:4], [7, -1, -1, -1])
+
+    def test_break_restarts_crossfade_without_clicks(self):
+        m = self.mixer()
+        tone = array("h", [int(12000 * math.sin(2 * math.pi * 220 * i / 48000)) for i in range(96000) for _ in (0, 1)])
+        m.break_load(tone.tobytes(), [(k * 6000, 0) for k in range(16)])
+        m.breaks.update({"on": 1.0, "level": 1.0, "beats": 4.0, "jump": 1.0, "stutter": 1.0})
+        left = self.run_for(m, 2.0)[0][4800:]
+        smooth = 12000 * 2 * math.pi * 220 / 48000 * 1.3                   # the tone's own steepest step, + slack
+        self.assertLess(max(abs(a - b) for a, b in zip(left, left[1:])), 3 * smooth)
+
+    def test_every_break_effect_is_bounded_and_audible(self):
+        dry = self.run_for(self.break_mixer(), 1.0)[0]
+        for fx in native.BREAK_FX:
+            m = self.break_mixer(**{fx: 1.0})
+            left, right = self.run_for(m, 1.0)
+            self.assertTrue(all(abs(x) < 32768 for x in left + right), fx)
+            self.assertNotEqual(left, dry, fx)
+        everything = self.break_mixer(**{fx: 1.0 for fx in native.BREAK_FX}, filter=-0.5, kick=1.0, fill=1.0)
+        start = time.perf_counter()
+        self.run_for(everything, 10.0)
+        self.assertLess(time.perf_counter() - start, 5.0)                    # well under real time
+
+    def test_break_only_and_kick_layer_follow_the_slice_kinds(self):
+        def step_levels(m):
+            left = self.run_for(m, 1.0)[0]
+            return [left[k * 6000 + 1500] for k in range(8)]
+        kicks = step_levels(self.break_mixer(only=1))
+        self.assertTrue(all((x != 0) == (k % 4 == 0) for k, x in enumerate(kicks)), kicks)
+        snares = step_levels(self.break_mixer(only=2))
+        self.assertTrue(all((x != 0) == (k % 4 == 2) for k, x in enumerate(snares)), snares)
+        plain = self.run_for(self.break_mixer(), 1.0)[0]
+        layered = self.run_for(self.break_mixer(kick=1.0), 1.0)[0]
+        diff = [a - b for a, b in zip(layered, plain)]
+        self.assertGreater(self.rms(diff[0:3000]), 1000)                     # under slice 0 (a kick)
+        self.assertLess(self.rms(diff[6000 + 4000:12000]), 300)              # slice 1: none
+
+    def test_break_analysis_finds_tempo_repeats_and_hit_kinds(self):
+        bpm, step = 125.0, int(48000 * 60 / 125)
+        pcm = array("h", [0] * (2 * step * 32))
+        for k in range(32):
+            low = k % 2 == 0                                              # kick on beats 1, 3; snare 2, 4
+            for i in range(2400):
+                x = math.sin(2 * math.pi * (55 if low else 3000) * i / 48000) * math.exp(-i / 600) * 20000
+                pcm[2 * (k * step + i)] = pcm[2 * (k * step + i) + 1] = int(x)
+        tempo, loop = native.break_tempo(LIB, pcm.tobytes())
+        self.assertAlmostEqual(tempo, bpm, delta=2)
+        hits = native.break_hits(LIB, pcm.tobytes())
+        self.assertEqual(len(hits), 32)
+        self.assertEqual([kind for _, kind in hits[:4]], [1, 2, 1, 2])
+        table = breaks_mod.slice_table(pcm.tobytes()[:4 * 8 * step], 8, "EQUAL", LIB)
+        self.assertEqual([kind for _, kind in table], [1, 2, 1, 2, 1, 2, 1, 2])
+        offset = array("h", [0] * 2 * 300) + pcm                           # hits 300 frames late
+        snapped = breaks_mod.slice_table(offset.tobytes()[:4 * 8 * step], 8, "HITS", LIB)
+        self.assertTrue(all(abs(at - (k * step + 300)) < 300 for k, (at, _) in enumerate(snapped)), snapped)
 
     def test_radio_plays_what_is_pushed(self):
         m = self.mixer()
@@ -1551,15 +1636,22 @@ class AppTest(unittest.TestCase):
                 f.write(pcm)
             with open(os.path.join(cache, "my-loop.json"), "w") as f:
                 json.dump({"name": "My Loop"}, f)
-            loader = breaks.BreakLoader(which=lambda tool: None, cache=cache)
+            loader = breaks.BreakLoader(which=lambda tool: None, cache=cache, catalog=())
             self.assertEqual(loader.cached(), ["My Loop"])
             loader.step(1)
             for _ in range(100):
                 if loader.status == "READY":
                     break
                 time.sleep(0.02)
-            self.assertEqual((loader.status, loader.name, loader.pcm), ("READY", "My Loop", pcm))
-            self.assertEqual(loader.info[0], 100)                  # stereo: 100 silent frames first
+            self.assertEqual((loader.status, loader.name), ("READY", "My Loop"))
+            self.assertEqual(loader.info[0], 0)                    # an old file: trimmed to its first hit
+            self.assertEqual(loader.pcm, pcm[400:])
+            loader.load("My Loop")                                   # ... and stays so next time
+            for _ in range(100):
+                if loader.status == "READY":
+                    break
+                time.sleep(0.02)
+            self.assertEqual((loader.info[0], loader.pcm), (0, pcm[400:]))
             loader.load("not cached")                                # no yt-dlp here: says so
             for _ in range(100):
                 if loader.status != "LOADING":
@@ -1574,22 +1666,133 @@ class AppTest(unittest.TestCase):
             e.randomize("BREAKS")
         self.assertEqual({k: e.v(k) for k in before}, before)
 
-    def test_breaks_page_keys_search_and_step(self):
+    def test_breaks_chooser_filters_loads_and_searches(self):
         e = app.Engine(app.make_params())
+        e.breaks = breaks_mod.BreakLoader(which=lambda tool: None, cache=tempfile.mkdtemp(),
+                                          catalog=("Amen Brother - The Winstons", "Think - Lyn Collins"))
         menu = app.Menu(list(e.params.values()))
         menu.page = "BREAKS"
         calls = []
         e.load_break = lambda query=None, step=0: calls.append((query, step))
-        app.handle_breaks_input(b"/think brea", e, menu)
-        self.assertIn("think brea", app.preset_prompt(e, menu))
-        app.handle_breaks_input(b"\x7fak\r", e, menu)
-        self.assertEqual(calls, [("think break", 0)])
-        self.assertIsNone(menu.break_input)
-        app.handle_breaks_input(b"/x\x1b", e, menu)                 # Esc cancels
+        app.handle_breaks_input(b"l", e, menu)
+        view = app.ui_state(e, menu)["breaks_list"]
+        self.assertEqual([r[0] for r in view["rows"]], list(e.breaks.catalog))
+        self.assertEqual(view["rows"][0][1], "·")                           # not fetched yet
+        app.handle_breaks_input(b"\x1b[B\r", e, menu)                       # down, Enter: the second
+        self.assertEqual(calls, [("Think - Lyn Collins", 0)])
+        self.assertIsNone(menu.break_list)
+        app.handle_breaks_input(b"/amen\r", e, menu)                        # typing filters
+        self.assertEqual(calls[-1], ("Amen Brother - The Winstons", 0))
+        app.handle_breaks_input(b"/apache break\r", e, menu)                # no match: a search
+        self.assertEqual(calls[-1], ("apache break", 0))
+        app.handle_breaks_input(b"/x\x1b", e, menu)                         # Esc closes
+        self.assertIsNone(menu.break_list)
         app.handle_breaks_input(b"><", e, menu)
-        self.assertEqual(calls[1:], [(None, 1), (None, -1)])
-        app.handle_breaks_input(b"\t", e, menu)                     # tab still changes page
+        self.assertEqual(calls[-2:], [(None, 1), (None, -1)])
+        frame = ui.render(app.ui_state(e, menu), 120, 40)
+        app.handle_breaks_input(b"l", e, menu)
+        self.assertIn("Think - Lyn Collins", ui.render(app.ui_state(e, menu), 120, 40))
+        self.assertNotIn("Think - Lyn Collins", frame)
+        app.handle_breaks_input(b"\x1b\t", e, menu)                         # tab still changes page
         self.assertEqual(menu.page, "RADIO")
+
+    def test_prefetch_fetches_the_catalog_and_close_stops_it(self):
+        made = []
+
+        class Proc:
+            def __init__(self, args, **_):
+                self.args, self.returncode = args, 0
+                made.append(self)
+                if args[0] == "yt-dlp":                     # "download": an empty file to decode
+                    out = args[args.index("-o") + 1].replace("%(ext)s", "m4a")
+                    open(out, "w").close()
+
+            def communicate(self, timeout=None):
+                tone = array("h", [0] * 400 + [9000, -9000] * 48000 * 3)
+                return (tone.tobytes() if self.args[0] == "ffmpeg" else b""), b""
+
+            def poll(self):
+                return 0
+
+        with tempfile.TemporaryDirectory() as cache:
+            loader = breaks_mod.BreakLoader(popen=Proc, which=lambda tool: "/bin/" + tool, cache=cache,
+                                            catalog=("A - B", "C - D", "E - F"))
+            loader.prefetch()
+            for _ in range(200):
+                if loader.progress()[0] == 3:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(loader.progress(), (3, 3))
+            self.assertEqual([loader.state(n) for n in loader.catalog], ["CACHED"] * 3)
+            self.assertIn("C - D", loader.entries())
+            self.assertTrue(any("ytsearch5:A - B" in p.args for p in made))
+            loader.close()
+            self.assertIsNone(loader._run(["ffmpeg"]))                      # closed: nothing new starts
+
+    def test_break_pads_take_their_keys_first(self):
+        e = app.Engine(app.make_params())
+        menu = app.Menu(list(e.params.values()))
+        menu.page = "BREAKS"
+        pads, seeds = [], e.loop_seed
+        e.pad = lambda k, stutter=False: pads.append((k, stutter))
+        self.assertTrue(app.handle_breaks_input(b"pq1vQg", e, menu))      # q, g: pads, not quit / reseed
+        self.assertEqual(pads, [(4, False), (0, False), (15, False), (4, True)])
+        self.assertEqual(e.loop_seed, seeds)
+        self.assertIn("PADS", app.preset_prompt(e, menu))
+        app.handle_breaks_input(b"\x1b", e, menu)
+        self.assertFalse(menu.pads)
+        app.handle_breaks_input(b"g", e, menu)                            # outside pads: a new sequence
+        self.assertEqual(e.v("bseq"), "PLAY")
+        steps = e.v("bsteps")
+        self.assertTrue(all(0 <= k < e.v("bslices") for k in e.break_seq[:steps]))
+        self.assertEqual(e.loop_seed, seeds)
+        app.handle_breaks_input(b"\x7f", e, menu)                         # backspace clears it
+        self.assertEqual(set(e.break_seq), {-1})
+        app.handle_breaks_input(b"e", e, menu)                            # e: the break's own FX knobs
+        knobs = [p.label for p in app.page_params(menu.params, "BREAKS")[1]]
+        self.assertEqual(e.v("bview"), "FX")
+        self.assertIn("SCRATCH", knobs)
+        self.assertNotIn("JUMP", knobs)
+        self.assertIn("SCRATCH", ui.render(app.ui_state(e, menu), 120, 40))
+        app.handle_breaks_input(b"e", e, menu)
+        self.assertIn("JUMP", [p.label for p in app.page_params(menu.params, "BREAKS")[1]])
+
+    def test_break_sequence_is_saved_with_settings_and_presets(self):
+        with tempfile.TemporaryDirectory() as d:
+            config = os.path.join(d, "c.json")
+            seq = [3] * 64
+            app.save_params(app.make_params(), config, break_seq=seq)
+            self.assertEqual(app.load_break_seq(config), seq)
+            self.assertIsNone(app.valid_seq([1, 2]))
+            e = app.Engine(app.make_params())
+            e.preset_dir = d
+            e.break_seq = [5] * 64
+            e.save_preset(1)
+            e.break_seq = [-1] * 64
+            e.load_preset(1)
+            self.assertEqual(e.break_seq, [5] * 64)
+
+    def test_tunnel_hops_to_a_neighbouring_break_on_a_new_bar(self):
+        e = app.Engine(app.make_params())
+        steps = []
+        e.breaks.step = steps.append
+        e.params["on_breaks"].index = 1
+        e.params["btunnel"].index = e.params["btunnel"].values.index(100)
+
+        class Clock:
+            beats = 0.0
+        e.mixer = type("M", (), {"beats": lambda self: Clock.beats})()
+
+        class Rng:
+            random = staticmethod(lambda: 0.0)
+            choice = staticmethod(lambda seq: seq[1])
+        e.tunnel(Rng)
+        Clock.beats = 2.0
+        e.tunnel(Rng)
+        self.assertEqual(steps, [])                                      # same bar
+        Clock.beats = 4.5
+        e.tunnel(Rng)
+        self.assertEqual(steps, [1])
 
     def radio_engine(self):
         """An engine on the RADIO page whose radio records what it's asked to do."""
@@ -1729,7 +1932,7 @@ class AppTest(unittest.TestCase):
                        "CHORDS": ("CLOCK", "CHANCE", "LENGTH", "DEJA VU", "BIAS"),
                        "DRUMS": ("BPM", "MAP X", "CHAOS", "KICK", "HATS"), "WARP": ("CARRIER", "ALGO", "MIX"),
                        "MODS": ("CYCLE", "SHAPE", "SHIFT", "TO 1", "DEPTH", "SYNC"), "RADIO": ("VOL", "YOUTUBE"),
-                       "BREAKS": ("SLICES", "JUMP", "STUTTER", "FILTER", "CLK")}
+                       "BREAKS": ("SLICES", "JUMP", "FILL", "SEQ", "FILTER", "CLK", "VIEW")}
         for mode, is_glyph in (("PIXEL", lambda c: c in "▀▄█"),
                                ("BEHIND", lambda c: c in "▀▄█"),
                                ("BLOCK", lambda c: c in octants),
@@ -2028,6 +2231,13 @@ class WindowLayoutTest(unittest.TestCase):
             st = app.ui_state(e, m)
             st["window"] = False
             self.assertFalse(ui.knob_layout_fits(st, 186, 15))   # scene shown here: needs its rows
+
+
+class BreakHintTest(unittest.TestCase):
+    def test_breaks_hints_show_how_to_switch_first(self):
+        for width in (40, 80, 160):
+            plain = re.sub(r"\x1b\[[0-9;]*m", "", ui._hints(width, "BREAKS"))
+            self.assertTrue(plain.startswith("l / pick break  < > prev/next break"), (width, plain))
 
 
 if __name__ == "__main__":

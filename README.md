@@ -179,23 +179,43 @@ Saturn rings:
   the four lanes live. With `SYNC` on (default) `CYCLE` sets one movement in bars
   of the clock, locked to the bar; off, `RATE` runs it freely.
 - **Breaks** — the `BREAKS` tab is a breakbeat slicer in the spirit of
-  [zeptocore](https://github.com/schollz/_core). `/` finds a break (type search
-  words or a local audio file path, Enter loads; the first time the tab is
-  switched on it loads `amen break`), `<` / `>` step through the breaks loaded
-  before. Each is fetched once with `yt-dlp`, decoded by `ffmpeg` and cached in
-  `~/.cache/play-tombola/breaks`, so it loads instantly and offline afterwards.
-  The loop starts at the first hit; its tempo and length are guessed (from the
-  file's length for a pre-cut loop, else from the hits' rhythm) and shown in
-  the top row — `ORIG` (BPM) and `BARS` override them. The loop is cut into
-  `SLICES` (8/16/32) and played on the master clock: `SLICE` mode restarts each
-  slice on its step, so the break follows `BPM` at its own pitch; `REPITCH`
-  speeds the record up or down instead. Per step, `JUMP` is the chance of a
-  random slice instead of the next, and `STUTTER` (retrigger 2–8×), `REVERSE`,
-  `TAPESTOP` and `CRUSH` roll their own chances. `FILTER` (− low-pass, + high-pass),
-  `GATE` (choppier below 100%), `PITCH` and `VOL` shape the rest. The top row
-  shows the slices with the one playing lit (`≡` stutter, `◂` reverse, `↓` tape
-  stop, `#` crush). The break joins the drum bus: WARP's `DRUMS` carrier and the
-  grains (`SOURCE` `ALL`) hear it.
+  [zeptocore](https://github.com/schollz/_core).
+  - **Choosing a break:** `l`, `Enter` or `/` opens the chooser: 50 classic
+    breaks (Amen, Think, Funky Drummer, Apache, Impeach the President, Levee…)
+    plus anything else you've loaded, each marked `✓` cached, `↓` downloading,
+    `✗` not found or `·` not yet, with its tempo. `↑↓` / PgUp PgDn move, typing
+    filters, `Enter` loads; when nothing matches, `Enter` searches YouTube for
+    what you typed (a local audio file path works too). `<` / `>` step through
+    the cached ones. On start tombola downloads the whole list in the background
+    (two at a time, a few minutes, ~100 MB in `~/.cache/play-tombola/breaks`);
+    each break is fetched with `yt-dlp`, decoded by `ffmpeg`, trimmed and kept
+    with its tempo, so later picks are instant and offline.
+  - **Tempo:** guessed by the native core from the hits (and, for uploads that
+    repeat the break, from the repeat length), folded into 70–160 BPM and shown
+    in the top row. `ORIG` (BPM) and `BARS` override it.
+  - **Slicing:** `SLICES` (8/16/32), `CUT` `EQUAL` or `HITS` (each cut moved onto
+    the nearest drum hit). Kicks and snares are detected: `ONLY` plays just the
+    kick or snare slices, `KICK` layers a synth kick under the kick slices.
+  - **Playing:** slices follow the master clock. `SLICE` restarts each one on its
+    step (the break follows `BPM` at its own pitch); `REPITCH` speeds it up or
+    down like a record. `JUMP` is the chance of a random slice, `FILL` the chance
+    that a 4-bar phrase ends in a fill, `TUNNEL` the chance each bar hops to the
+    break before or after in the list. Every (re)start crossfades, so cuts don't click.
+  - **Pads:** `p` turns the keyboard into 16 pads — `1234` `qwer` `asdf` `zxcv`
+    play slices at once (shifted: stuttered); `p` or `Esc` leaves. A terminal
+    can't see keys being held, so zeptocore's hold-two-keys gestures are the
+    shifted keys here.
+  - **Sequence:** `SEQ` `PLAY` plays the step sequence (`STEPS` long), `REC`
+    records pad presses into it on the nearest step. `g` generates a random one,
+    `Backspace` clears it. The banner shows it with the playing step lit. It's
+    saved with your settings and in presets.
+  - **Effects (`e`):** flips the knobs to the break's own effects — per-step
+    chances of `STUTTER` `REVERSE` `TAPESTOP` `CRUSH` `DELAY` (ping-pong echo)
+    `COMB` `REPEAT` (audio-rate loop) `SCRATCH` `SWEEP` (falling low-pass) `FUZZ`
+    `LOSS` (worn tape) `TIGHT` (cut short) `PAN` (left-right swing). They only
+    touch the break. `FILTER`, `GATE`, `PITCH` and `VOL` shape the rest.
+  - The break joins the drum bus: WARP's `DRUMS` carrier and the grains
+    (`SOURCE` `ALL`) hear it.
 - **Radio** — the `RADIO` tab is `play`'s music player inside tombola's mix,
   with the same keys: `←` / `→` seek ∓10 s, `↑` / `↓` volume, `Space` pause,
   `n` / `p` next / previous, `l` the track list (arrows to navigate, type to
@@ -277,7 +297,7 @@ Settings are split over eight pages — `Tab` switches:
 | `DRUMS` | `KEY` `SCALE` `VISUAL` `WINDOW` `MAP X` `MAP Y` `CHAOS` `KICK` `SNARE` `HATS` `TONE` `DECAY` `VOL` `BPM` `CLK` |
 | `WARP` | `KEY` `SCALE` `CARRIER` (`RINGS` `DRUMS` `SINE` `TRI` `SAW`) `VISUAL` `WINDOW` `ALGO` `TIMBRE` `DRIVE` `MIX` |
 | `MODS` | `KEY` `SCALE` `MODE` (`PHASE` `FREQ` `AMP`) `SYNC` `VISUAL` `WINDOW` `CYCLE` (or `RATE` with `SYNC` off) `SHAPE` `SLOPE` `SMOOTH` `SHIFT` `TO 1`…`TO 4` with a `DEPTH` each, `BPM` `CLK` |
-| `BREAKS` | `MODE` (`SLICE` `REPITCH`) `SLICES` `BARS` `ORIG` `VISUAL` `WINDOW` `JUMP` `STUTTER` `REVERSE` `TAPESTOP` `CRUSH` `FILTER` `GATE` `PITCH` `VOL` `BPM` `CLK` |
+| `BREAKS` | `VIEW` (`SLICER` `FX`) `MODE` (`SLICE` `REPITCH`) `SLICES` `CUT` (`EQUAL` `HITS`) `BARS` `ORIG` `ONLY` (`ALL` `KICKS` `SNARES`) `SEQ` (`OFF` `PLAY` `REC`) `VISUAL` `WINDOW` `JUMP` `FILL` `TUNNEL` `STEPS` `KICK` `FILTER` `GATE` `PITCH` `VOL` `BPM` `CLK`; with `VIEW` `FX`: `STUTTER` `REVERSE` `TAPESTOP` `CRUSH` `DELAY` `COMB` `REPEAT` `SCRATCH` `SWEEP` `FUZZ` `LOSS` `TIGHT` `PAN` `VOL` |
 | `RADIO` | `SOURCE` (`YOUTUBE` `SOUNDCLOUD` `SPOTIFY`) `VISUAL` `WINDOW` `VOL` |
 
 BALLS also has `QUANT`, `BPM` and `CLK`; RINGS `SYNC`, `ORBIT` (in place of
@@ -289,7 +309,7 @@ In a full-size pane every setting of the page is a knob along the bottom.
 | Key            | Action                                    |
 |----------------|-------------------------------------------|
 | `Tab`          | switch page: BALLS / RINGS / CHORDS / GRAINS / DRUMS / WARP / MODS / BREAKS / RADIO |
-| BREAKS page    | `/` find a break (search words or a file path), `<` / `>` previous / next loaded break |
+| BREAKS page    | `l` / `Enter` / `/` chooser, `<` `>` previous / next break, `p` pads, `g` random sequence, `Backspace` clear it, `e` slicer / FX knobs |
 | `o`            | this tab on / off                         |
 | RADIO page     | play's keys: `←→` seek, `↑↓` volume, `Space` pause, `n`/`p` next/prev, `l` list (type to search), `s` source |
 | `←` / `→`      | select setting (also `h` / `l`)           |

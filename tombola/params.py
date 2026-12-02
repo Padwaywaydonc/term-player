@@ -9,6 +9,10 @@ from arp import MODES as ARP_MODES
 from clock import QUANTS, RATIOS as CLOCK_RATIOS
 from radio import SOURCES as RADIO_SOURCES
 BREAK_MODES = ("SLICE", "REPITCH")
+BREAK_CUTS = ("EQUAL", "HITS")
+BREAK_ONLY = ("ALL", "KICKS", "SNARES")
+BREAK_SEQ = ("OFF", "PLAY", "REC")
+SEQ_MAX = 64                     # BREAKS sequence steps kept (native.BREAK_SEQ_MAX)
 from native import ENGINES, EXCITERS, GRAIN_MODES, MOD_MODES, WARP_CARRIERS
 from synth import INSTRUMENTS, RING_TIMBRES, Mixer
 from ui import VISUALS
@@ -54,7 +58,10 @@ SYNTH_PAGE = (("key", "scale", "instr", "sengine", "arp", "quant", "shape", "vis
 PHYSICAL_PAGE = (("key", "scale", "instr", "pexc", "arp", "quant", "shape", "visual", "window"),
                  ("balls", "grav", "rot", "bounce", "octave", "pgeo", "pbright", "pdamp", "ppos", "pspace",
                   "reverb", "grain", "vol", "bpm", "clk_balls"))
-RING_SYNTH_KNOBS = ("rharm", "rtimb", "rmorph")              # shown on RINGS when INSTR is a synth engine
+RING_SYNTH_KNOBS = ("rharm", "rtimb", "rmorph")
+# BREAKS with VIEW on FX: the break's effect chances in place of the slicer's knobs.
+BREAK_FX_KNOBS = ("bstut", "brev", "bstop", "bcrush", "bdelay", "bcomb", "brepeat", "bscratch", "bsweep", "bfuzz",
+                  "bloss", "btight", "bpan", "bvol")              # shown on RINGS when INSTR is a synth engine
 # Each page lists (side settings, knobs). Shared settings sit on both pages.
 PAGES = {
     "BALLS": (("key", "scale", "instr", "arp", "quant", "attack", "release", "shape", "visual", "window"),
@@ -72,8 +79,8 @@ PAGES = {
     "MODS": (("key", "scale", "mmode", "msync", "visual", "window"),
              ("mrate", "mshape", "mslope", "msmooth", "mshift", "mto1", "mdep1", "mto2", "mdep2",
               "mto3", "mdep3", "mto4", "mdep4", "bpm", "clk_mods")),
-    "BREAKS": (("bmode", "bslices", "bbars", "borig", "visual", "window"),
-               ("bjump", "bstut", "brev", "bstop", "bcrush", "bfilter", "bgate", "bpitch", "bvol", "bpm",
+    "BREAKS": (("bview", "bmode", "bslices", "bcut", "bbars", "borig", "bonly", "bseq", "visual", "window"),
+               ("bjump", "bfill", "btunnel", "bsteps", "bkick", "bfilter", "bgate", "bpitch", "bvol", "bpm",
                 "clk_breaks")),
     "RADIO": (("rsrc", "visual", "window"),
               ("radvol",)),
@@ -101,9 +108,12 @@ RANDOM_RANGES = {
     "mmode": None, "mrate": (0.05, 2), "mshape": None, "mslope": None, "msmooth": None, "mshift": None,
     "mto1": None, "mto2": None, "mto3": None, "mto4": None, "mdep1": (-60, 60), "mdep2": (-60, 60),
     "mdep3": (-60, 60), "mdep4": (-60, 60),
-    "bjump": (0, 60), "bstut": (0, 40), "brev": (0, 30), "bstop": (0, 20), "bcrush": (0, 30),
-    "bfilter": (-40, 40), "bgate": (50, 100),
-    # BREAKS' MODE, SLICES, BARS, ORIG and PITCH are left out: r never re-cuts or retunes the loop
+    "bjump": (0, 60), "bfill": (0, 60), "btunnel": (0, 20), "bfilter": (-40, 40), "bgate": (50, 100),
+    "bstut": (0, 40), "brev": (0, 25), "bstop": (0, 15), "bcrush": (0, 25), "bdelay": (0, 25), "bcomb": (0, 15),
+    "brepeat": (0, 15), "bscratch": (0, 15), "bsweep": (0, 25), "bfuzz": (0, 20), "bloss": (0, 20),
+    "btight": (0, 25), "bpan": (0, 25),
+    # BREAKS' VIEW, MODE, SLICES, CUT, BARS, ORIG, ONLY, SEQ, STEPS, KICK and PITCH are left out: r never
+    # re-cuts, retunes or re-sequences the loop
     "rbars": None, "mbars": None, "cbars": None,         # QUANT and SYNC stay: r never knocks a tab out of time
     **{f"clk_{page.lower()}": ("/4", "x2") for page in TIMED},
 }
@@ -113,7 +123,8 @@ def _page_keys(page):
     """Every key a page can show, whatever INSTR or TONE is set to."""
     layouts = [PAGES[page]] + {"BALLS": [RESONATOR_PAGE, SYNTH_PAGE, PHYSICAL_PAGE],
                                "RINGS": [((), RING_SYNTH_KNOBS + ("rbars",))],
-                               "MODS": [((), ("mbars",))]}.get(page, [])
+                               "MODS": [((), ("mbars",))],
+                               "BREAKS": [((), BREAK_FX_KNOBS)]}.get(page, [])
     return {k for side, knobs in layouts for k in side + knobs}
 
 
@@ -246,7 +257,25 @@ def make_params():
           for page in ("BALLS", "RINGS", "CHORDS", "GRAINS", "DRUMS", "WARP", "MODS", "BREAKS", "RADIO")),
         # BREAKS page: a sliced drum break (see breaks.py and native/breaks.h)
         _p("bmode", "MODE", BREAK_MODES, "SLICE"),                # slices keep pitch / the break is sped up
+        _p("bview", "VIEW", ("SLICER", "FX"), "SLICER"),         # which knobs BREAKS shows (e)
         _p("bslices", "SLICES", (8, 16, 32), 16),
+        _p("bcut", "CUT", BREAK_CUTS, "EQUAL"),                   # equal cuts / snapped to the hits
+        _p("bonly", "ONLY", BREAK_ONLY, "ALL"),                   # just the kick or snare slices
+        _p("bseq", "SEQ", BREAK_SEQ, "OFF"),                      # the slice sequence: off / play / record
+        _p("bsteps", "STEPS", (4, 8, 12, 16, 24, 32, 48, 64), 16),
+        _p("bfill", "FILL", range(0, 101, 5), 0, "{}%"),          # chance a 4-bar phrase ends in a fill
+        _p("btunnel", "TUNNEL", range(0, 101, 5), 0, "{}%"),      # chance per bar to hop to a nearby break
+        _p("bkick", "KICK", range(0, 101, 5), 0, "{}%"),          # a synth kick under the kick slices
+        # BREAKS, VIEW FX: per-step chances of the break's effects
+        _p("bdelay", "DELAY", range(0, 101, 5), 0, "{}%"),
+        _p("bcomb", "COMB", range(0, 101, 5), 0, "{}%"),
+        _p("brepeat", "REPEAT", range(0, 101, 5), 0, "{}%"),
+        _p("bscratch", "SCRATCH", range(0, 101, 5), 0, "{}%"),
+        _p("bsweep", "SWEEP", range(0, 101, 5), 0, "{}%"),
+        _p("bfuzz", "FUZZ", range(0, 101, 5), 0, "{}%"),
+        _p("bloss", "LOSS", range(0, 101, 5), 0, "{}%"),
+        _p("btight", "TIGHT", range(0, 101, 5), 0, "{}%"),
+        _p("bpan", "PAN", range(0, 101, 5), 0, "{}%"),
         _p("bbars", "BARS", ("AUTO", 1, 2, 4, 8), "AUTO", "{} BAR"),     # loop length
         _p("borig", "ORIG", ("AUTO", *range(60, 201)), "AUTO", "{} BPM"),   # the break's own tempo
         _p("bjump", "JUMP", range(0, 101, 5), 20, "{}%"),         # chance a step plays a random slice
@@ -299,6 +328,8 @@ def page_params(params, page):
         sync, free, bars = SYNC_PAGE_SWAPS[page]
         if by_key[sync].value == "ON":
             knobs = tuple(bars if k == free else k for k in knobs)
+    if page == "BREAKS" and by_key["bview"].value == "FX":
+        knobs = BREAK_FX_KNOBS
     if page == "RINGS" and by_key["tone"].value in ENGINES:
         at = knobs.index("floor") + 1
         knobs = knobs[:at] + RING_SYNTH_KNOBS + knobs[at:]
@@ -356,17 +387,28 @@ def load_break(path=CONFIG):
     return name[:200] if isinstance(name, str) else ""
 
 
+def valid_seq(seq):
+    """A saved BREAKS sequence (SEQ_MAX slice numbers, -1 = in order), or None if it isn't one."""
+    ok = isinstance(seq, list) and len(seq) == SEQ_MAX and all(isinstance(k, int) and -1 <= k < 64 for k in seq)
+    return list(seq) if ok else None
+
+
+def load_break_seq(path=CONFIG):
+    return valid_seq(_read(path).get("break_seq"))
+
+
 def load_seed(path=CONFIG):
     """The chord loop's seed from last time, or None."""
     seed = _read(path).get("loop_seed")
     return seed if isinstance(seed, int) and 0 < seed < 2 ** 31 else None
 
 
-def save_params(params, path=CONFIG, history=(), radio_query="", loop_seed=None, break_query=""):
+def save_params(params, path=CONFIG, history=(), radio_query="", loop_seed=None, break_query="", break_seq=None):
     """Write atomically: a kill mid-save leaves the previous file, never a broken one."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.tmp"
     with open(tmp, "w") as f:
         json.dump({"version": CONFIG_VERSION, **snapshot(params), "history": list(history)[-HISTORY_MAX:],
-                   "radio_query": radio_query, "loop_seed": loop_seed, "break_query": break_query}, f)
+                   "radio_query": radio_query, "loop_seed": loop_seed, "break_query": break_query,
+                   "break_seq": break_seq}, f)
     os.replace(tmp, path)

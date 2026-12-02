@@ -102,7 +102,13 @@ grep -q "Setting mover 3 moves" <<<"$SCREEN5" || fail "? help / mover digit did 
 tmux send-keys -t "$SESS" '?'
 
 # BREAKS: the slicer's knobs; no yt-dlp/ffmpeg here, so its banner says what it needs.
-check_page BREAKS SLICES JUMP STUTTER FILTER NEEDS
+check_page BREAKS SLICES JUMP FILL SEQ FILTER VIEW NEEDS
+# e: the break's own effects in place of the slicer knobs.
+tmux send-keys -t "$SESS" e
+sleep 0.5
+for label in STUTTER DELAY SCRATCH LOSS PAN; do
+    grep -q "$label" <<<"$(tmux capture-pane -p -t "$SESS")" || fail "BREAKS FX view is missing $label"
+done
 # RADIO (last tab): no yt-dlp/ffmpeg in this sandbox, so it says what it needs.
 check_page RADIO VOL YOUTUBE NEEDS seek
 # o switches a tab: DRUMS on, then the bar shows PLAY.

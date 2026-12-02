@@ -234,7 +234,7 @@ def knob_layout_fits(state, cols, rows):
     """True when the full layout (scene + every setting as a knob) has room. With the scene
     drawn elsewhere (WINDOW backdrop or BEHIND) the knobs get its rows."""
     n = len(_knob_rows(state["side"] + state["knobs"], cols - 4))
-    scene_rows = MIN_SCENE_ROWS if state.get("radio") or not _scene_elsewhere(state) else 0
+    scene_rows = MIN_SCENE_ROWS if _panel(state) or not _scene_elsewhere(state) else 0
     return rows >= 3 + scene_rows + 4 * n + 1
 
 
@@ -253,21 +253,27 @@ RADIO_HINTS = (("tab", "page"), ("←→", "seek"), ("↑↓", "vol"), ("space",
                ("l", "list"), ("s", "source"), ("o", "on/off"), ("?", "help"), ("q", "quit"), ("P L", "save/load"))
 
 
+# BREAKS: switching breaks comes first, it's what the page is for.
+BREAKS_HINTS = (("l /", "pick break"), ("< >", "prev/next break"), ("tab", "page"), ("←→", "select"),
+                ("↑↓", "change"), ("p", "pads"), ("g", "seq"), ("e", "fx"), ("o", "on/off"), ("?", "help"),
+                ("q", "quit"), ("P L", "save/load"))
+PAGE_HINTS = {"RADIO": RADIO_HINTS, "BREAKS": BREAKS_HINTS}     # pages with their own keys, in priority order
+
+
 def _hints(width, page="BALLS"):
     """Key hints that fit in width columns; page/shape/key/scale keys win over the rest.
 
     Digits mean shape on BALLS and chord degree on RINGS."""
-    if page == "RADIO":                          # play's player keys
+    if page in PAGE_HINTS:                       # RADIO: play's player keys; BREAKS: the chooser
         keep, used = [], 0
-        for k, label in RADIO_HINTS:
+        for k, label in PAGE_HINTS[page]:
             if used + len(k) + len(label) + 3 > width - 2:
                 break
             keep.append(f"{fg(AMBER)}{k}{RESET} {fg(DIM)}{label}{RESET}")
             used += len(k) + len(label) + 3
         return "  ".join(keep)
     swap = {"RINGS": ("1-7", "chord"), "CHORDS": ("g x", "new/hold"), "GRAINS": ("f", "freeze"),
-            "MODS": ("1-4", "mover"), "WARP": ("1-5", "carrier"), "RADIO": ("/ < >", "search/skip"),
-            "BREAKS": ("/ < >", "find/prev/next")}.get(page)
+            "MODS": ("1-4", "mover"), "WARP": ("1-5", "carrier")}.get(page)
     hints = HINTS if swap is None else tuple(swap if h[1] == "shape" else h for h in HINTS)
     order = (0, 13, 14, 15, 3, 4, 5, 6, 12, 10, 11, 8, 1, 2, 9, 7)
     keep, used = set(), 0
@@ -454,6 +460,39 @@ def radio_panel(view, width, height):
     return lines[:height]
 
 
+def breaks_panel(view, width, height):
+    """The BREAKS chooser: every break with its state (✓ cached, ↓ downloading, ✗ not found,
+    · not fetched yet) and tempo; ↑↓ moves, typing filters, Enter loads, Esc back."""
+    if height <= 0 or width < 12:
+        return []
+    fetch = f"  ↓{view['fetching']}" if view["fetching"] else ""
+    lines = [f"{fg(AMBER)}♫{RESET} {fg(BALL)}BREAKS{RESET} {fg(DIM)}{view['cached']}/{view['total']} cached"
+             f"{fetch}  {view['missing']}{RESET}"]
+    room = height - 2
+    rows, sel = view["rows"], view["sel"]
+    if room > 0 and rows:
+        start = min(max(0, sel - room // 2), max(0, len(rows) - room))
+        for i, (name, mark, bpm, current) in enumerate(rows[start:start + room], start):
+            row = f"{'▶' if current else ' '}{mark} {_cut(name, width - 12):<{width - 12}} {bpm:>4}"
+            style = SELECT if i == sel else fg(AMBER if current else BALL if mark == "✓" else DIM)
+            lines.append(f"{style}{row[:width]}{RESET}")
+    if view["sbuf"]:
+        tail = "" if rows else "  (Enter searches YouTube)"
+        lines.append(f"  Find: {fg(BALL)}{_cut(view['sbuf'], width - 36)}{RESET}▌{fg(DIM)}{tail}{RESET}")
+    else:
+        lines.append(f"{fg(DIM)}  ↑↓ nav  Enter load  Esc back  type to find (or a file path){RESET}")
+    return lines[:height]
+
+
+def _panel(state):
+    """The page's panel in place of the scene (RADIO's player, the BREAKS chooser), or None."""
+    if state.get("radio"):
+        return lambda w, h: radio_panel(state["radio"], w, h)
+    if state.get("breaks_list"):
+        return lambda w, h: breaks_panel(state["breaks_list"], w, h)
+    return None
+
+
 def _chord_row(state, width):
     """A page's one-line banner: the CHORDS loop (current lit, freshly regenerated in amber
     with a dot), the DRUMS bar (tight: one column per step, accents in amber), WARP's
@@ -495,8 +534,8 @@ def _render_compact(state, cols, rows, put):
     if width - title_w >= 28:
         text_put(1, cols - 25, f"{hits}  {_status(state)}")
     lines, at = _flow(side + knobs, sel, width)
-    if state.get("radio"):
-        lines, at = radio_panel(state["radio"], width, max(1, rows - 2)), 0
+    if _panel(state):
+        lines, at = _panel(state)(width, max(1, rows - 2)), 0
     row = _chord_row(state, width)
     if row:
         lines, at = [row] + lines, at + 1
@@ -540,8 +579,8 @@ def render(state, cols, rows):
     grid = _knob_rows(side + knobs, cols - 4)
     top = 4
     h = rows - top - 4 * len(grid) - 1
-    if state.get("radio"):
-        for r, text in enumerate(radio_panel(state["radio"], cols - 4, h)):
+    if _panel(state):
+        for r, text in enumerate(_panel(state)(cols - 4, h)):
             put(top + r, 3, text)
     elif not _scene_elsewhere(state):
         for r, text in enumerate(scene(state, cols - 4, h)):

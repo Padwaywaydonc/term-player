@@ -29,6 +29,12 @@ MOD_MODES = ("PHASE", "FREQ", "AMP")
 GROUPS = {"balls": 0}
 
 
+# BREAKS effects in the core's bit order (see native/breaks.h); the first four came first.
+BREAK_FX = ("stutter", "reverse", "stop", "crush", "delay", "comb", "repeat", "scratch", "sweep", "fuzz",
+            "loss", "tight", "pan")
+BREAK_SEQ_MAX = 64
+
+
 class TcParams(ctypes.Structure):     # mirrors Params in native/tombola_core.cc
     _fields_ = [("volume", ctypes.c_float), ("reverb", ctypes.c_float), ("ring_level", ctypes.c_float),
                 ("ring_timbre", ctypes.c_int),
@@ -65,7 +71,9 @@ class TcParams(ctypes.Structure):     # mirrors Params in native/tombola_core.cc
                 ("break_beats", ctypes.c_float), ("break_slices", ctypes.c_int), ("break_repitch", ctypes.c_int),
                 ("break_pitch", ctypes.c_float), ("break_jump", ctypes.c_float), ("break_stutter", ctypes.c_float),
                 ("break_reverse", ctypes.c_float), ("break_stop", ctypes.c_float), ("break_crush", ctypes.c_float),
-                ("break_filter", ctypes.c_float), ("break_gate", ctypes.c_float)]
+                ("break_filter", ctypes.c_float), ("break_gate", ctypes.c_float),
+                *((f"break_{k}", ctypes.c_float) for k in BREAK_FX[4:] + ("fill", "kick")),
+                ("break_only", ctypes.c_int), ("break_seq_mode", ctypes.c_int), ("break_seq_len", ctypes.c_int)]
 BUSES = ("balls", "rings", "grains", "drums", "warp", "radio")      # order of bus_on in the core
 
 
@@ -107,11 +115,36 @@ def load():
     lib.tc_radio_queued.restype = ctypes.c_float
     lib.tc_beats.argtypes = [ctypes.c_void_p]
     lib.tc_beats.restype = ctypes.c_double
-    lib.tc_break_load.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    lib.tc_break_tempo.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(ctypes.c_float)]
+    lib.tc_break_tempo.restype = ctypes.c_float
+    lib.tc_break_hits.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+                                  ctypes.POINTER(ctypes.c_uint8), ctypes.c_int]
+    lib.tc_break_hits.restype = ctypes.c_int
+    lib.tc_break_load.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+                                  ctypes.POINTER(ctypes.c_uint8), ctypes.c_int]
+    lib.tc_break_pad.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    for name in ("tc_break_seq_set", "tc_break_seq_get"):
+        getattr(lib, name).argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
     for name in ("tc_break_slice", "tc_break_fx"):
         getattr(lib, name).argtypes = [ctypes.c_void_p]
         getattr(lib, name).restype = ctypes.c_int
+    lib.tc_break_step.argtypes = [ctypes.c_void_p]
+    lib.tc_break_step.restype = ctypes.c_long
     return lib
+
+
+def break_tempo(lib, pcm):
+    """(bpm, repeat period in seconds or 0) of 48 kHz stereo s16 bytes."""
+    loop = ctypes.c_float(0)
+    bpm = lib.tc_break_tempo(pcm, len(pcm) // 4, ctypes.byref(loop))
+    return bpm, loop.value
+
+
+def break_hits(lib, pcm, most=64):
+    """[(frame, kind)] drum hits of 48 kHz stereo s16 bytes; kind bits 1 kick, 2 snare."""
+    pos, kind = (ctypes.c_int * most)(), (ctypes.c_uint8 * most)()
+    n = lib.tc_break_hits(pcm, len(pcm) // 4, pos, kind, most)
+    return [(pos[i], kind[i]) for i in range(n)]
 
 
 class GrainSettings:
@@ -152,9 +185,11 @@ class NativeMixer:
         self.buses = {b: 1.0 for b in BUSES}
         self.radio_level = 0.5
         self.radio_paused = False
-        # BREAKS: on 0/1, ratio = its CLK, beats in the loop, chances 0..1, filter -1..1, gate 0..1
-        self.breaks = dict(on=0.0, level=0.7, ratio=1.0, beats=4.0, slices=16, repitch=0, pitch=0.0,
-                           jump=0.0, stutter=0.0, reverse=0.0, stop=0.0, crush=0.0, filter=0.0, gate=1.0)
+        # BREAKS: on 0/1, ratio = its CLK, beats in the loop, chances 0..1, filter -1..1, gate 0..1,
+        # only 0 all / 1 kicks / 2 snares, seq_mode 0 off / 1 play / 2 record
+        self.breaks = dict(on=0.0, level=0.7, ratio=1.0, beats=4.0, slices=16, repitch=0, pitch=0.0, jump=0.0,
+                           **{k: 0.0 for k in BREAK_FX}, filter=0.0, gate=1.0, fill=0.0, kick=0.0,
+                           only=0, seq_mode=0, seq_len=16)
         self.cache = {}
         self._params = TcParams()
         self._out = (ctypes.c_int16 * (BLOCK * CHANNELS))()
@@ -225,13 +260,32 @@ class NativeMixer:
         """Seconds of radio queued."""
         return self.lib.tc_radio_queued(self.handle)
 
-    def break_load(self, pcm):
-        """Load a break: 48 kHz stereo s16 bytes of its loop region."""
-        self.lib.tc_break_load(self.handle, pcm, len(pcm) // 4)
+    def break_load(self, pcm, slices):
+        """Load a break: 48 kHz stereo s16 bytes of its loop region, and its slices as
+        [(start frame, kind)] (kind bits: 1 kick, 2 snare)."""
+        n = len(slices)
+        starts = (ctypes.c_int * n)(*(int(a) for a, _ in slices))
+        kinds = (ctypes.c_uint8 * n)(*(int(k) for _, k in slices))
+        self.lib.tc_break_load(self.handle, pcm, len(pcm) // 4, starts, kinds, n)
+
+    def break_pad(self, slice_, record=False, stutter=False):
+        self.lib.tc_break_pad(self.handle, slice_, int(record), int(stutter))
+
+    def break_seq(self, seq=None):
+        """The sequence (BREAK_SEQ_MAX slices, -1 = in order); with seq, replace it first."""
+        arr = (ctypes.c_int * BREAK_SEQ_MAX)()
+        if seq is not None:
+            arr[:] = (list(seq) + [-1] * BREAK_SEQ_MAX)[:BREAK_SEQ_MAX]
+            self.lib.tc_break_seq_set(self.handle, arr)
+        self.lib.tc_break_seq_get(self.handle, arr)
+        return list(arr)
 
     def break_slice(self):
-        """(slice playing now or -1, effect bits: 1 stutter, 2 reverse, 4 stop, 8 crush)."""
+        """(slice playing now or -1, effect bits in BREAK_FX order, 8192 = muted)."""
         return self.lib.tc_break_slice(self.handle), self.lib.tc_break_fx(self.handle)
+
+    def break_step(self):
+        return self.lib.tc_break_step(self.handle)
 
     def drum_step(self):
         return self.lib.tc_drum_step(self.handle)

@@ -94,6 +94,10 @@ struct Params {                        // mirrors TcParams in tombola/native.py
   int break_slices, break_repitch;
   float break_pitch, break_jump, break_stutter, break_reverse, break_stop, break_crush;
   float break_filter, break_gate;
+  // ... and the rest of its effects' chances, FILL, the KICK layer, ONLY and the sequence
+  float break_delay, break_comb, break_repeat, break_scratch, break_sweep, break_fuzz, break_loss,
+        break_tight, break_pan, break_fill, break_kick;
+  int break_only, break_seq_mode, break_seq_len;
 };
 
 const int kRadioFrames = 48000 * 4;   // 4 s ring buffer the radio feeder thread fills
@@ -271,36 +275,58 @@ struct Engine {
   }
   Warp warp;
   Scatter scatter;
-  // BREAKS: a new break is staged under lock and swapped in at block start.
+  // BREAKS: a new break (audio + slice table), pads and sequence edits are staged under lock
+  // and taken at block start; the sequence and voice are copied back out for the banner.
   Breaks breaks;
   std::vector<float> break_in_l, break_in_r;
+  std::vector<int> break_in_starts;
+  std::vector<uint8_t> break_in_kinds;
   bool break_new = false;
+  std::vector<BreakPad> break_pads, break_pads_live;
+  int break_seq_in[kBreakSeqMax];
+  bool break_seq_new = false;
+  int break_seq_live[kBreakSeqMax];
   float break_bus = 0;
-  int break_slice_live = -1, break_fx_live = 0;   // for the banner
+  int break_slice_live = -1, break_fx_live = 0;
+  long break_step_live = -1;
 
   void render_breaks(float* l, float* r) {
     {
       std::lock_guard<std::mutex> g(lock);
       if (break_new) {
         breaks.l.swap(break_in_l); breaks.r.swap(break_in_r);
+        breaks.starts.swap(break_in_starts); breaks.kinds.swap(break_in_kinds);
         break_in_l.clear(); break_in_r.clear();
         breaks.step_index = -1;
+        breaks.slice = 0;
         break_new = false;
       }
+      if (break_seq_new) { std::copy(break_seq_in, break_seq_in + kBreakSeqMax, breaks.seq); break_seq_new = false; }
+      break_pads_live.swap(break_pads);
+      break_pads.clear();
     }
     float target = std::max(0.0f, std::min(1.0f, p.break_on));
     break_bus += std::max(-0.05f, std::min(0.05f, target - break_bus));
-    BreakSettings s{break_bus > 0, p.break_level * break_bus, p.break_beats, p.break_slices, p.break_repitch,
-                    p.break_pitch, p.break_jump, p.break_stutter, p.break_reverse, p.break_stop, p.break_crush,
-                    p.break_filter, p.break_gate};
+    BreakSettings s{break_bus > 0, p.break_level * break_bus, p.break_beats, p.break_repitch, p.break_pitch,
+                    p.break_jump,
+                    {p.break_stutter, p.break_reverse, p.break_stop, p.break_crush, p.break_delay, p.break_comb,
+                     p.break_repeat, p.break_scratch, p.break_sweep, p.break_fuzz, p.break_loss, p.break_tight,
+                     p.break_pan},
+                    p.break_filter, p.break_gate, p.break_fill, p.break_kick, p.break_only, p.break_seq_mode,
+                    p.break_seq_len};
     double ratio = std::max(0.01f, p.break_ratio);
-    breaks.render(l, r, kChunk, chunk_from * ratio, (beats - chunk_from) * ratio / kChunk, s);
-    break_slice_live = s.play && breaks.loaded() ? breaks.step.slice : -1;
-    break_fx_live = (breaks.step.repeats > 1) | breaks.step.reverse << 1 | breaks.step.stop << 2
-                    | breaks.step.crush << 3;
+    breaks.render(l, r, kChunk, chunk_from * ratio, (beats - chunk_from) * ratio / kChunk, s, break_pads_live);
+    break_pads_live.clear();
+    std::lock_guard<std::mutex> g(lock);
+    std::copy(breaks.seq, breaks.seq + kBreakSeqMax, break_seq_live);
+    break_slice_live = s.play && breaks.loaded() ? breaks.slice : -1;
+    break_fx_live = breaks.fx | (breaks.repeats > 1 ? kFxStutter : 0);
+    break_step_live = breaks.step_index;
   }
 
   void init() {
+    std::fill(break_seq_in, break_seq_in + kBreakSeqMax, -1);
+    std::fill(break_seq_live, break_seq_live + kBreakSeqMax, -1);
     part.Init(part_reverb);
     clouds.Init(clouds_large, sizeof(clouds_large), clouds_small, sizeof(clouds_small));
     clouds.set_num_channels(2);
@@ -805,19 +831,49 @@ float tc_radio_queued(void* h) {
   return float(e->radio_write - e->radio_read) / kRate;
 }
 
-// BREAKS: load a new break (48 kHz stereo s16, the loop region only); it starts on the next block.
-void tc_break_load(void* h, const int16_t* data, int frames) {
+// BREAKS: load a new break: 48 kHz stereo s16 (the loop region) and its slice table (start
+// frames, kinds: 1 kick, 2 snare). It starts on the next block.
+void tc_break_load(void* h, const int16_t* data, int frames, const int* starts, const uint8_t* kinds, int n) {
   Engine* e = static_cast<Engine*>(h);
-  std::vector<float> l(std::max(0, frames)), r(std::max(0, frames));
+  frames = std::max(0, frames);
+  n = std::max(1, std::min(kBreakMaxSlices, n));
+  std::vector<float> l(frames), r(frames);
   for (int i = 0; i < frames; ++i) { l[i] = data[2 * i] / 32768.0f; r[i] = data[2 * i + 1] / 32768.0f; }
+  std::vector<int> st(n);
+  std::vector<uint8_t> kd(n);
+  for (int k = 0; k < n; ++k) { st[k] = std::max(0, std::min(std::max(0, frames - 1), starts[k])); kd[k] = kinds[k]; }
   std::lock_guard<std::mutex> g(e->lock);
   e->break_in_l.swap(l); e->break_in_r.swap(r);
+  e->break_in_starts.swap(st); e->break_in_kinds.swap(kd);
   e->break_new = true;
 }
 
-// BREAKS: the slice playing now (-1: none) and its effects (bits: stutter, reverse, stop, crush).
-int tc_break_slice(void* h) { return static_cast<Engine*>(h)->break_slice_live; }
-int tc_break_fx(void* h) { return static_cast<Engine*>(h)->break_fx_live; }
+// BREAKS: a pad press: the slice starts now; record: into the sequence (SEQ REC); stutter: 4x.
+void tc_break_pad(void* h, int slice, int record, int stutter) {
+  Engine* e = static_cast<Engine*>(h);
+  std::lock_guard<std::mutex> g(e->lock);
+  if (e->break_pads.size() < 16) e->break_pads.push_back({slice, record != 0, stutter != 0});
+}
+
+// BREAKS: replace the sequence (kBreakSeqMax steps, -1 = play on in order) / read it back.
+void tc_break_seq_set(void* h, const int* seq) {
+  Engine* e = static_cast<Engine*>(h);
+  std::lock_guard<std::mutex> g(e->lock);
+  std::copy(seq, seq + kBreakSeqMax, e->break_seq_in);
+  std::copy(seq, seq + kBreakSeqMax, e->break_seq_live);
+  e->break_seq_new = true;
+}
+
+void tc_break_seq_get(void* h, int* out) {
+  Engine* e = static_cast<Engine*>(h);
+  std::lock_guard<std::mutex> g(e->lock);
+  std::copy(e->break_seq_live, e->break_seq_live + kBreakSeqMax, out);
+}
+
+// BREAKS: the slice playing now (-1: none), its effect bits (see BreakFx), and the step.
+int tc_break_slice(void* h) { Engine* e = static_cast<Engine*>(h); std::lock_guard<std::mutex> g(e->lock); return e->break_slice_live; }
+int tc_break_fx(void* h) { Engine* e = static_cast<Engine*>(h); std::lock_guard<std::mutex> g(e->lock); return e->break_fx_live; }
+long tc_break_step(void* h) { Engine* e = static_cast<Engine*>(h); std::lock_guard<std::mutex> g(e->lock); return e->break_step_live; }
 
 // The master clock, in beats since start.
 double tc_beats(void* h) { return static_cast<Engine*>(h)->beats; }

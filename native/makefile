@@ -1,7 +1,7 @@
 # Builds the tombola audio core from the vendored DSP (MIT, see ../NOTICE).
 V        = vendor
 CXXFLAGS = -O2 -fPIC -DTEST -include cstdio -msse2 -Wno-unused-variable -Wno-unused-parameter -I$(V)/eurorack -I$(V)
-SOURCES  = tombola_core.cc mods.cc warp.cc scatter.cc \
+SOURCES  = tombola_core.cc mods.cc warp.cc scatter.cc break_analyse.cc \
            $(V)/eurorack/rings/dsp/fm_voice.cc $(V)/eurorack/rings/dsp/part.cc \
            $(V)/eurorack/rings/dsp/resonator.cc $(V)/eurorack/rings/dsp/string.cc \
            $(V)/eurorack/rings/dsp/string_synth_part.cc $(V)/eurorack/rings/resources.cc \
